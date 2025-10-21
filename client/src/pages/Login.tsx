@@ -33,7 +33,8 @@ const Login: React.FC = () => {
       localStorage.setItem("token", data.token);
 
       // Redirigir al dashboard (ejemplo: /user)
-      navigate("/");
+     
+      // navigate("/");
     } catch (err: any) {
       setError(err.message);
     }
@@ -42,6 +43,11 @@ const Login: React.FC = () => {
   };
 
   return (
+
+    <>
+    
+
+
     <div className="flex items-center justify-center h-screen bg-gradient-to-br from-[#a7d7c5] via-[#c7d9f4] to-[#f0f4f8]">
       <div className="bg-white/90 backdrop-blur-md p-10 rounded-2xl shadow-2xl w-96 border border-[#e0e0e0]   mt-13">
         
@@ -88,6 +94,7 @@ const Login: React.FC = () => {
         </form>
       </div>
     </div>
+  </>
   );
 };
 

@@ -10,6 +10,7 @@ import { Usuario } from 'src/entities/entities/Usuario.entity';
 import { Gerente } from 'src/gerentes/entities/gerente.entity';
 import { Recepcionista } from 'src/entities/entities/Recepcionista.entity';
 import { Profesionales } from 'src/entities/entities/Profesionales.entity';
+import { Jwt2faStrategy } from './strategies/jwt-2fa.strategy';
 
 @Module({
   imports: [ConfigModule,
@@ -40,7 +41,7 @@ import { Profesionales } from 'src/entities/entities/Profesionales.entity';
 
   ],
   controllers: [AuthController],
-  providers: [AuthService ,JwtStrategy],
+  providers: [AuthService ,JwtStrategy,Jwt2faStrategy],
   exports:[AuthService,JwtStrategy,PassportModule,JwtModule]
 })
 export class AuthModule {}

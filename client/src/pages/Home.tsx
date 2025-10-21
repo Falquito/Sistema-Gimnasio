@@ -62,7 +62,7 @@ export const Home = ()=>{
             <div className="flex flex-col justify-center w-full">
                 <div className="flex justify-center gap-10">
                     <Card3D titulo={"Pacientes Activos"} textBody={pacientes.filter((item)=>item.estado).length.toString()} />
-                    <Card3D titulo={"Citas del dia"} textBody={turnos.length.toString()} />
+                    <Card3D titulo={"Turnos del dia"} textBody={turnos.length.toString()} />
                 </div>
                 {JSON.parse(atob(token!.split(".")[1])).rol==="medico"?
                 <ExpandableCardDemo  ></ExpandableCardDemo>
