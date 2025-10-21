@@ -28,6 +28,13 @@ export class Usuario {
   })
   rol: RolUsuario;
 
+
+  @Column({ type: 'varchar', nullable: true })
+  twoFactorCode: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  twoFactorExpiry: Date | null;
+
   @Column("character varying", { name: "contraseña", nullable: true })
   contraseA: string | null;
 
