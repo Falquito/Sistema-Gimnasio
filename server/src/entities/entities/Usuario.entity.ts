@@ -38,7 +38,7 @@ export class Usuario {
   @Column("character varying", { name: "contraseña", nullable: true })
   contraseA: string | null;
 
-  @OneToMany(() => Gerente, (gerente) => gerente.idUsuario,{eager:true})
+  @OneToMany(() => Gerente, (gerente) => gerente.usuario,{eager:true})
   gerentes: Gerente[];
 
   @OneToMany(() => Profesionales, (profesionales) => profesionales.idUsuario,{eager:true})

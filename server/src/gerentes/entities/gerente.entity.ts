@@ -26,7 +26,8 @@ export class Gerente {
   @Column("character varying", { name: "fecha_ult_upd", nullable: true })
   fechaUltUpd: string | null;
   
-  @ManyToOne(() => Usuario, (usuario) => usuario.gerentes)
-  @JoinColumn([{ name: "id_usuario", referencedColumnName: "idUsuario" }])
-  idUsuario: Usuario;
+  // FK existente: id_usuario
+  @ManyToOne(() => Usuario, { nullable: true })
+  @JoinColumn({ name: "id_usuario", referencedColumnName: "idUsuario" })
+  usuario?: Usuario | null;
 }
