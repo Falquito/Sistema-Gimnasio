@@ -118,7 +118,7 @@ export const PacientesActivosCard: React.FC<{ value: number }> = ({ value }) => 
 
 export const CitasDelDiaCard: React.FC<{ value: number }> = ({ value }) => (
   <StatsCard
-    title="Citas del día"
+    title="Turnos del día"
     value={value}
     color="blue"
     icon={
