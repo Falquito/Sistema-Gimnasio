@@ -1,7 +1,7 @@
 import { Layout } from "./components/Layout"
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom"
 import User from "./pages/User"
-import Recepcionista from "./pages/Recepcionista"
+import Recepcionista from './pages/Recepcionista';
 import Turnos from "./pages/Turnos"
 import Login from "./pages/Login";
 import ProtectedRoute from "./components/ProtectedRoute";
