@@ -197,7 +197,7 @@ export const CloseIcon = () => {
 const cards = [
   {
     description: "Hoy",
-    title: "Próximas citas",
+    title: "Proximos turnos",
     ctaText: "Ver",
     ctaLink: "#",
     content: (turnos:Turno[]) => {

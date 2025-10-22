@@ -118,7 +118,7 @@ export default function ProfessionalDashboard({
               </div>
               <div className="flex-1">
                 <h1 className="text-2xl font-bold text-gray-900 mb-1">Mis Turnos</h1>
-                <p className="text-gray-600 text-sm">Vista de tus citas programadas</p>
+                <p className="text-gray-600 text-sm">Vista de tus turnos programados</p>
               </div>
             </div>
 

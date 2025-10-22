@@ -1,4 +1,3 @@
-
 // src/components/dashboard/Dashboard.tsx
 import React, { useEffect, useState } from "react";
 import { getDashboardStats, type EstadisticasResponse } from "../../services/dashboard.services";
@@ -9,8 +8,12 @@ import { TurnosTab } from "./tabs/TurnosTab";
 import { PacientesTab } from "./tabs/PacientesTab";
 import { HorariosTab } from "./tabs/HorariosTab";
 import { EspecialidadesTab } from "./tabs/EspecialidadesTab";
+import { ProfesionalesTab } from "./tabs/ProfesionalesTab";
+import { ObrasSocialesTab } from "./tabs/ObrasSocialesTab";
+import {CapacidadVsUsoTab} from "./tabs/CapacidadVsUsoTab"
+import { DiagnosticosTab } from "./tabs/DiagnosticosTab";
 
-type Tab = "turnos" | "pacientes" | "horarios" | "especialidades" | "servicios";
+type Tab = "turnos" | "pacientes" | "horarios" | "especialidades" | "profesionales" | "obra"|"capascidadUso" |"diagnosticos"; 
 export type Period = "6semanas" | "6meses" | "1año";
 
 export default function Dashboard() {
@@ -21,61 +24,54 @@ export default function Dashboard() {
   const [period, setPeriod] = useState<Period>("6semanas");
 
   useEffect(() => {
-    let mounted = true;
-    (async () => {
-      setLoading(true);
+    const loadData = async () => {
       try {
-        const resp = await getDashboardStats(period);
-        console.log("Datos recibidos del backend:", resp);
-        if (mounted) setData(resp);
-      } catch (e: any) {
-        console.error("Error cargando estadísticas:", e);
-        if (mounted) setError(e?.message ?? "Error cargando estadísticas");
+        setLoading(true);
+        setError(null);
+        const result = await getDashboardStats(period);
+        setData(result);
+      } catch (err) {
+        console.error("Error cargando estadísticas:", err);
+        setError("Error al cargar las estadísticas del dashboard");
       } finally {
-        if (mounted) setLoading(false);
+        setLoading(false);
       }
-    })();
-    return () => { mounted = false; };
-  }, [period]); // 🔥 Re-fetch cuando cambia el período
+    };
+
+    loadData();
+  }, [period]);
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-gray-600">Cargando estadísticas...</div>
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-purple-500"></div>
       </div>
     );
   }
 
-  if (error) {
+  if (error || !data) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-red-600">
-          <p className="font-semibold">Error: {error}</p>
-          <p className="text-sm mt-2">Revisa la consola del navegador para más detalles</p>
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <div className="text-center">
+          <div className="text-red-500 text-xl mb-4">⚠️ Error</div>
+          <p className="text-gray-600">{error || "No se pudieron cargar los datos"}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="mt-4 px-4 py-2 bg-purple-500 text-white rounded-lg hover:bg-purple-600 transition-colors"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     );
   }
 
-  if (!data) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-gray-600">No hay datos disponibles</div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen ">
+    <div className="min-h-screen bg-gray-50">
       {/* Header */}
-      <div className="bg-white border-b px-6 py-4 rounded-2xl">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">Dashboard de Estadísticas</h1>
-            <p className="text-sm text-gray-600">Análisis completo de tu práctica profesional</p>
-          </div>
-          
-          {/* Selector de período */}
+      <div className="bg-white shadow-sm">
+        <div className="flex justify-between items-center p-6">
+          <h1 className="text-2xl font-bold text-gray-900">Dashboard Clínica</h1>
           <PeriodSelector period={period} onPeriodChange={setPeriod} />
         </div>
       </div>
@@ -93,7 +89,11 @@ export default function Dashboard() {
           {activeTab === "pacientes" && <PacientesTab data={data} />}
           {activeTab === "horarios" && <HorariosTab data={data} />}
           {activeTab === "especialidades" && <EspecialidadesTab data={data} />}
-      
+          {activeTab === "profesionales" && <ProfesionalesTab data={data} period={period} />}
+          {activeTab === "obra" && <ObrasSocialesTab data={data} period={period} />} 
+          {activeTab === "capascidadUso" && <CapacidadVsUsoTab data={data} period={period} />} 
+          {activeTab === "diagnosticos" && <DiagnosticosTab data={data} period={period} />} 
+         
         </div>
       </div>
     </div>

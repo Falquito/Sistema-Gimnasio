@@ -15,12 +15,21 @@ import { Auth } from 'src/auth/decorators/auth.decorator';
 export class TurnosController {
   constructor(private readonly turnosService: TurnosService) { }
 
-  // HU-4: disponibili dad
-  // src/modules/turnos/turnos.controller.ts
-@Get('estadisticas')
-getEstadisticas(@Query('period') period?: string) {
-  return this.turnosService.obtenerEstadisticas(period as '6semanas' | '6meses' | '1año');
-}
+  // 🔥 ENDPOINT DE ESTADÍSTICAS ACTUALIZADO CON FILTROS DE FECHA
+  @Get('estadisticas')
+  getEstadisticas(
+    @Query('period') period?: string,
+    @Query('fechaDesde') fechaDesde?: string,
+    @Query('fechaHasta') fechaHasta?: string,
+  ) {
+    return this.turnosService.obtenerEstadisticas(
+      period as '6semanas' | '6meses' | '1año',
+      fechaDesde,
+      fechaHasta
+    );
+  }
+
+  // HU-4: disponibilidad
   @Get('disponibles')
   getDisponibles(@Query() q: DisponibilidadQuery) {
     return this.turnosService.disponibilidad(q);
@@ -30,21 +39,21 @@ getEstadisticas(@Query('period') period?: string) {
   workingHours(@Query('profesionalId', ParseIntPipe) profesionalId: number) {
     return this.turnosService.getWorkingHours(profesionalId);
   }
+
   @Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
   @Patch(':id/reprogramar')
   reprogramar( @Param('id', ParseIntPipe) id: number, @Body() dto: ReprogramarTurnoDto,) { 
     return this.turnosService.reprogramar(id, dto);
   }
+
   // HU-5: crear (registrar turno)
-  //@Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
-   // Agenda (calendario)
+  // Agenda (calendario)
   @Get('agenda')
   agenda(@Query() q: AgendaQuery) {
     return this.turnosService.agenda(q);
   }
 
   @Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
-
   @Get()
   @ApiOkResponse({ type: Turnos, isArray: true })
   listar(@Query('pacienteId') pacienteId?: string, @Query('estado') estado?: string) {
@@ -60,8 +69,8 @@ getEstadisticas(@Query('period') period?: string) {
   crear(@Body() dto: CrearTurnoDto) {
     return this.turnosService.crear(dto);
   }
-  @Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
 
+  @Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
   // HU-6a: cancelar
   @Patch(':id/cancelar')
   cancelar(@Param('id', ParseIntPipe) id: number, @Body() dto: CancelarTurnoDto) {
@@ -69,9 +78,7 @@ getEstadisticas(@Query('period') period?: string) {
   }
 
   // Utilidades de lectura
-
   @Auth(validRoles.medico, validRoles.recepcionista, validRoles.gerente)
-
   @Patch(':id/completar')
   completar(@Param('id', ParseIntPipe) id: number) {
     return this.turnosService.completar(id);
@@ -81,5 +88,4 @@ getEstadisticas(@Query('period') period?: string) {
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.turnosService.getById(id);
   }
-
 }
