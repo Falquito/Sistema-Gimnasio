@@ -222,6 +222,15 @@ export type PacientesData = {
 
 // INTERFAZ PRINCIPAL ACTUALIZADA
 export type EstadisticasResponse = {
+  // 🔥 NUEVO: Metadatos del filtro aplicado
+  filtro?: {
+    tipo: 'periodo' | 'rango_fechas';
+    fechaDesde: string;
+    fechaHasta: string;
+    period?: string;
+    diasIncluidos: number;
+  };
+  
   kpis: {
     totalTurnos: number;
     pacientesActivos: { cantidad: number; incremento: number };
@@ -278,14 +287,173 @@ export type EstadisticasResponse = {
   };
 };
 
-// FUNCIÓN PRINCIPAL (sin cambios)
-export async function getDashboardStats(period: Period = "6semanas"): Promise<EstadisticasResponse> {
-  const res = await fetch(`${API_BASE_URL}/turnos/estadisticas?period=${period}`, {
+// 🔥 FUNCIÓN PRINCIPAL ACTUALIZADA CON FILTROS DE FECHA
+export async function getDashboardStats(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse> {
+  let url = `${API_BASE_URL}/turnos/estadisticas?period=${period}`;
+  
+  // Si hay fechas específicas, agregarlas a la URL
+  if (fechaDesde && fechaHasta) {
+    url += `&fechaDesde=${fechaDesde}&fechaHasta=${fechaHasta}`;
+  }
+  
+  const res = await fetch(url, {
     headers: { "Content-Type": "application/json" },
     credentials: "include",
   });
   if (!res.ok) throw new Error(`Error ${res.status} al cargar estadísticas`);
   return res.json();
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener estadísticas de profesionales específicamente
+export async function getProfesionalesStats(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['profesionales']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.profesionales;
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener estadísticas de obras sociales específicamente
+export async function getObrasSocialesStats(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['obrasSociales']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.obrasSociales;
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener estadísticas de diagnósticos específicamente
+export async function getDiagnosticosStats(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['diagnosticos']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.diagnosticos;
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener estadísticas de capacidad específicamente
+export async function getCapacidadStats(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['capacidad']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.capacidad;
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener solo KPIs
+export async function getKPIs(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['kpis']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.kpis;
+}
+
+// 🔥 NUEVA FUNCIÓN: Para obtener información del filtro activo
+export async function getFiltroInfo(
+  period: Period = "6semanas",
+  fechaDesde?: string,
+  fechaHasta?: string
+): Promise<EstadisticasResponse['filtro']> {
+  const data = await getDashboardStats(period, fechaDesde, fechaHasta);
+  return data.filtro;
+}
+
+// 🔥 FUNCIÓN AUXILIAR: Formatear período para mostrar
+export function formatPeriod(period: Period, fechaDesde?: string, fechaHasta?: string): string {
+  if (fechaDesde && fechaHasta) {
+    return `${fechaDesde} al ${fechaHasta}`;
+  }
+  
+  const formatMap: Record<Period, string> = {
+    '6semanas': 'Últimas 6 semanas',
+    '6meses': 'Últimos 6 meses',
+    '1año': 'Último año'
+  };
+  
+  return formatMap[period];
+}
+
+// 🔥 FUNCIÓN AUXILIAR: Validar rango de fechas
+export function validateDateRange(fechaDesde: string, fechaHasta: string): {
+  isValid: boolean;
+  error?: string;
+} {
+  const desde = new Date(fechaDesde);
+  const hasta = new Date(fechaHasta);
+  const hoy = new Date();
+  
+  if (isNaN(desde.getTime()) || isNaN(hasta.getTime())) {
+    return { isValid: false, error: 'Fechas inválidas' };
+  }
+  
+  if (desde > hasta) {
+    return { isValid: false, error: 'La fecha desde debe ser anterior a la fecha hasta' };
+  }
+  
+  if (hasta > hoy) {
+    return { isValid: false, error: 'La fecha hasta no puede ser posterior a hoy' };
+  }
+  
+  const diffDays = Math.ceil((hasta.getTime() - desde.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays > 730) { // 2 años máximo
+    return { isValid: false, error: 'El rango máximo permitido es de 2 años' };
+  }
+  
+  return { isValid: true };
+}
+
+// 🔥 FUNCIÓN AUXILIAR: Generar fechas sugeridas
+export function getDateSuggestions() {
+  const today = new Date();
+  const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+  const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const lastMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
+  const thisYear = new Date(today.getFullYear(), 0, 1);
+  const lastYear = new Date(today.getFullYear() - 1, 0, 1);
+  const lastYearEnd = new Date(today.getFullYear() - 1, 11, 31);
+  
+  return {
+    esteMes: {
+      desde: thisMonth.toISOString().split('T')[0],
+      hasta: today.toISOString().split('T')[0],
+      label: 'Este mes'
+    },
+    mesAnterior: {
+      desde: lastMonth.toISOString().split('T')[0],
+      hasta: lastMonthEnd.toISOString().split('T')[0],
+      label: 'Mes anterior'
+    },
+    esteAno: {
+      desde: thisYear.toISOString().split('T')[0],
+      hasta: today.toISOString().split('T')[0],
+      label: 'Este año'
+    },
+    anoAnterior: {
+      desde: lastYear.toISOString().split('T')[0],
+      hasta: lastYearEnd.toISOString().split('T')[0],
+      label: 'Año anterior'
+    },
+    ultimosTresMeses: {
+      desde: new Date(today.getFullYear(), today.getMonth() - 3, today.getDate()).toISOString().split('T')[0],
+      hasta: today.toISOString().split('T')[0],
+      label: 'Últimos 3 meses'
+    },
+    ultimosSeisMeses: {
+      desde: new Date(today.getFullYear(), today.getMonth() - 6, today.getDate()).toISOString().split('T')[0],
+      hasta: today.toISOString().split('T')[0],
+      label: 'Últimos 6 meses'
+    }
+  };
 }
 
 // 🔥 FUNCIONES AUXILIARES PARA OBRAS SOCIALES

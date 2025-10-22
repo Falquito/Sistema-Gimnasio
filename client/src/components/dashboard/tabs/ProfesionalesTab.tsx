@@ -1,6 +1,6 @@
 // src/components/dashboard/tabs/ProfesionalesTab.tsx
 import React, { useState, useMemo } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, PieChart, Pie, Cell } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { type EstadisticasResponse } from '../../../services/dashboard.services';
 import { MetricCard } from '../MetricCard';
 
@@ -101,69 +101,13 @@ export function ProfesionalesTab({ data, period }: ProfesionalesTabProps) {
   // Datos para el gráfico de barras (Top profesionales)
   const dataProfesionalesChart = useMemo(() => {
     return profesionalesFiltrados
-      .slice(0, 5)
+      .slice(0, 8) // Aumentamos a 8 para mostrar más profesionales
       .map(prof => ({
         nombre: prof.nombre_profesional,
         turnos: prof.total_turnos,
         especialidad: prof.servicio
       }));
   }, [profesionalesFiltrados]);
-
-  // Datos para evolución temporal (simulados)
-  const evolucionData = useMemo(() => {
-    const meses = ['Ene', 'Feb', 'Mar', 'Abr'];
-    return meses.map((mes, index) => ({
-      mes,
-      turnos: Math.floor(Math.random() * 50) + 150 + (index * 10)
-    }));
-  }, []);
-
-  // Datos para distribución por especialidad
-  const distribucionData = useMemo(() => {
-    const especialidadCount = profesionalesData.reduce((acc, prof) => {
-      const esp = prof.servicio || 'Sin especialidad';
-      if (!acc[esp]) {
-        acc[esp] = { cantidad: 0, turnos: 0 };
-      }
-      acc[esp].cantidad += 1;
-      acc[esp].turnos += prof.total_turnos;
-      return acc;
-    }, {} as Record<string, { cantidad: number; turnos: number }>);
-
-    return Object.entries(especialidadCount).map(([especialidad, datos], index) => {
-      // Función para generar color consistente basado en el nombre de la especialidad
-      const getColorForEspecialidad = (especialidad: string, index: number): string => {
-        // Colores predeterminados para especialidades comunes
-        const coloresPredeterminados: Record<string, string> = {
-          'Psicología': '#8B5CF6',
-          'Psiquiatría': '#06B6D4',
-          'Neurología': '#F59E0B',
-          'Medicina General': '#10B981',
-          'Enfermería': '#EF4444',
-          'Terapia Ocupacional': '#8B5A2B',
-          'Fonoaudiología': '#6366F1',
-          'Kinesiología': '#EC4899',
-          'Nutrición': '#84CC16',
-          'Odontología': '#3B82F6',
-        };
-
-        // Si existe un color predeterminado, usarlo
-        if (coloresPredeterminados[especialidad]) {
-          return coloresPredeterminados[especialidad];
-        }
-
-        // Si no, usar el color del array COLORES_CHART de manera cíclica
-        return COLORES_CHART[index % COLORES_CHART.length];
-      };
-
-      return {
-        especialidad,
-        cantidad: datos.cantidad,
-        turnos: datos.turnos,
-        color: getColorForEspecialidad(especialidad, index),
-      };
-    });
-  }, [profesionalesData]);
 
   // Calcular estadísticas
   const totalTurnos = profesionalesFiltrados.reduce((sum, prof) => sum + prof.total_turnos, 0);
@@ -187,17 +131,19 @@ export function ProfesionalesTab({ data, period }: ProfesionalesTabProps) {
       'Odontología': 'Dr.',
     };
     
-    const prefix = prefijos[profesional.servicio] || 'Dr.';
-    return `${prefix} ${profesional.nombre_completo}`;
+    const especialidad = profesional.servicio || 'Sin especialidad';
+    const prefijo = prefijos[especialidad] || 'Dr.';
+    
+    return `${prefijo} ${profesional.apellido_profesional}`;
   };
 
-  // Función para obtener estilos de badge según especialidad
-  const getEspecialidadBadgeStyle = (especialidad: string): string => {
-    const estilosPredeterminados: Record<string, string> = {
+  const getEspecialidadBadgeStyle = (especialidad?: string): string => {
+    // Mapeo de especialidades a estilos de badges
+    const estilos: Record<string, string> = {
       'Psicología': 'bg-purple-100 text-purple-800',
-      'Psiquiatría': 'bg-blue-100 text-blue-800',
-      'Neurología': 'bg-yellow-100 text-yellow-800',
-      'Medicina General': 'bg-green-100 text-green-800',
+      'Psiquiatría': 'bg-cyan-100 text-cyan-800',
+      'Neurología': 'bg-amber-100 text-amber-800',
+      'Medicina General': 'bg-emerald-100 text-emerald-800',
       'Enfermería': 'bg-red-100 text-red-800',
       'Terapia Ocupacional': 'bg-orange-100 text-orange-800',
       'Fonoaudiología': 'bg-indigo-100 text-indigo-800',
@@ -205,58 +151,76 @@ export function ProfesionalesTab({ data, period }: ProfesionalesTabProps) {
       'Nutrición': 'bg-lime-100 text-lime-800',
       'Odontología': 'bg-blue-100 text-blue-800',
     };
-
-    return estilosPredeterminados[especialidad] || 'bg-gray-100 text-gray-800';
+    
+    return estilos[especialidad || ''] || 'bg-gray-100 text-gray-800';
   };
 
   return (
     <div className="space-y-6">
-      {/* Header con filtros */}
-      <div className="bg-white p-6 rounded-lg shadow-sm">
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl font-semibold text-gray-900">Estadísticas de Profesionales</h2>
-          <span className="text-sm text-gray-500 capitalize">{period.replace(/(\d+)/, '$1 ')}</span>
-        </div>
-        
-        {/* Filtros por especialidad */}
-        <div className="flex gap-2 flex-wrap">
-          {especialidadesDisponibles.map((esp) => (
-            <button
-              key={esp}
-              onClick={() => setEspecialidadFilter(esp)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                especialidadFilter === esp
-                  ? 'bg-purple-500 text-white'
-                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-              }`}
+      {/* Filtros mejorados */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-gray-900">Profesionales de Salud</h2>
+            <p className="text-sm text-gray-600 mt-1">
+              {especialidadFilter === 'Todas' 
+                ? `Mostrando todos los profesionales (${totalProfesionales})`
+                : `Filtrado por ${especialidadFilter} (${totalProfesionales})`
+              }
+            </p>
+          </div>
+          
+          <div className="flex items-center gap-3">
+            <label htmlFor="especialidad-filter" className="text-sm font-medium text-gray-700">
+              Especialidad:
+            </label>
+            <select
+              id="especialidad-filter"
+              value={especialidadFilter}
+              onChange={(e) => setEspecialidadFilter(e.target.value as EspecialidadFilter)}
+              className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent bg-white text-sm font-medium text-gray-700 min-w-[150px]"
             >
-              {esp}
-            </button>
-          ))}
+              {especialidadesDisponibles.map(esp => (
+                <option key={esp} value={esp}>{esp}</option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
-      {/* KPIs de profesionales */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Métricas principales mejoradas */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <MetricCard
-          title="Total de Turnos"
-          value={totalTurnos.toString()}
-          subtitle={especialidadFilter !== 'Todas' ? `en ${especialidadFilter}` : 'todos los profesionales'}
+          title="Total Profesionales"
+          value={totalProfesionales.toString()}
+          subtitle={especialidadFilter === 'Todas' ? 'activos' : `en ${especialidadFilter}`}
           icon={
             <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
             </svg>
           }
           iconBgColor="bg-blue-50"
         />
 
         <MetricCard
-          title="Profesional Top"
+          title="Total Turnos"
+          value={totalTurnos.toString()}
+          subtitle={`últimos ${period.replace(/(\d+)/, '$1 ')}`}
+          icon={
+            <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+          }
+          iconBgColor="bg-green-50"
+        />
+
+        <MetricCard
+          title="Mejor Rendimiento"
           value={profesionalTop ? formatearNombreProfesional(profesionalTop) : 'N/A'}
-          subtitle={profesionalTop ? `${profesionalTop.total_turnos} turnos` : '0 este mes'}
+          subtitle={profesionalTop ? `${profesionalTop.total_turnos} turnos` : 'Sin datos'}
           icon={
             <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z" />
             </svg>
           }
           iconBgColor="bg-yellow-50"
@@ -275,162 +239,125 @@ export function ProfesionalesTab({ data, period }: ProfesionalesTabProps) {
         />
       </div>
 
-      {/* Gráficos */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Turnos por Profesional */}
-        <div className="bg-white p-6 rounded-lg shadow-sm">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">Turnos por Profesional</h3>
-          <p className="text-sm text-gray-500 mb-4">Últimos {period.replace(/(\d+)/, '$1 ')}</p>
-          
-          <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={dataProfesionalesChart} margin={{ top: 20, right: 30, left: 20, bottom: 60 }}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis 
-                dataKey="nombre" 
-                angle={-45}
-                textAnchor="end"
-                height={80}
-                fontSize={12}
-              />
-              <YAxis />
-              <Tooltip 
-                formatter={(value, name, props) => [
-                  `${value} turnos`,
-                  props.payload?.especialidad || 'Profesional'
-                ]}
-              />
-              <Bar 
-                dataKey="turnos" 
-                fill="#8B5CF6" 
-                radius={[4, 4, 0, 0]}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Evolución de Turnos */}
-        <div className="bg-white p-6 rounded-lg shadow-sm">
-          <h3 className="text-lg font-semibold text-gray-900 mb-2">Evolución de Turnos</h3>
-          <p className="text-sm text-gray-500 mb-4">Tendencia mensual del equipo</p>
-          
-          <ResponsiveContainer width="100%" height={300}>
-            <LineChart data={evolucionData}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="mes" />
-              <YAxis />
-              <Tooltip formatter={(value) => [`${value} turnos`, 'Turnos']} />
-              <Line 
-                type="monotone" 
-                dataKey="turnos" 
-                stroke="#8B5CF6" 
-                strokeWidth={3}
-                dot={{ fill: '#8B5CF6', strokeWidth: 2, r: 6 }}
-                activeDot={{ r: 8 }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Distribución por Especialidad */}
-      <div className="bg-white p-6 rounded-lg shadow-sm">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">Distribución por Especialidad</h3>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <ResponsiveContainer width="100%" height={250}>
-            <PieChart>
-              <Pie
-                data={distribucionData}
-                cx="50%"
-                cy="50%"
-                outerRadius={80}
-                dataKey="turnos"
-                label={({ especialidad, turnos }) => `${especialidad}: ${turnos}`}
-                labelLine={false}
-              >
-                {distribucionData.map((entry, index) => (
-                  <Cell key={`cell-${index}`} fill={entry.color} />
-                ))}
-              </Pie>
-              <Tooltip formatter={(value) => [`${value} turnos`, 'Total']} />
-            </PieChart>
-          </ResponsiveContainer>
-          
-          <div className="space-y-3">
-            {distribucionData.map((item, index) => (
-              <div key={item.especialidad} className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <div 
-                    className="w-3 h-3 rounded-full" 
-                    style={{ backgroundColor: item.color }}
-                  ></div>
-                  <span className="text-sm font-medium text-gray-700">{item.especialidad}</span>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm font-bold text-gray-900">{item.cantidad} prof.</p>
-                  <p className="text-xs text-gray-500">{item.turnos} turnos</p>
-                </div>
-              </div>
-            ))}
+      {/* Gráfico de turnos por profesional mejorado */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h3 className="text-lg font-semibold text-gray-900">Turnos por Profesional</h3>
+            <p className="text-sm text-gray-500">Top performers del período {period.replace(/(\d+)/, '$1 ')}</p>
+          </div>
+          <div className="flex items-center space-x-2 text-sm text-gray-500">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+            </svg>
+            <span>Rendimiento</span>
           </div>
         </div>
+        
+        <ResponsiveContainer width="100%" height={350}>
+          <BarChart data={dataProfesionalesChart} margin={{ top: 20, right: 30, left: 20, bottom: 70 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+            <XAxis 
+              dataKey="nombre" 
+              angle={-45}
+              textAnchor="end"
+              height={80}
+              fontSize={12}
+              stroke="#64748b"
+            />
+            <YAxis stroke="#64748b" fontSize={12} />
+            <Tooltip 
+              formatter={(value, name, props) => [
+                `${value} turnos`,
+                props.payload?.especialidad || 'Profesional'
+              ]}
+              contentStyle={{
+                backgroundColor: 'white',
+                border: '1px solid #e2e8f0',
+                borderRadius: '8px',
+                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)'
+              }}
+            />
+            <Bar 
+              dataKey="turnos" 
+              fill="#8B5CF6" 
+              radius={[6, 6, 0, 0]}
+            />
+          </BarChart>
+        </ResponsiveContainer>
       </div>
 
-      {/* Ranking Detallado de Profesionales */}
-      <div className="bg-white p-6 rounded-lg shadow-sm">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">Ranking Detallado de Profesionales</h3>
+      {/* Ranking Detallado de Profesionales mejorado */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h3 className="text-lg font-semibold text-gray-900">Ranking Detallado de Profesionales</h3>
+            <p className="text-sm text-gray-500">Desempeño completo del equipo médico</p>
+          </div>
+          <div className="flex items-center space-x-2 text-sm text-gray-500">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+            </svg>
+            <span>Datos detallados</span>
+          </div>
+        </div>
         
         <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>
-              <tr className="border-b border-gray-200">
-                <th className="text-left py-3 px-4 font-medium text-gray-500">#</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Profesional</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Especialidad</th>
-                <th className="text-center py-3 px-4 font-medium text-gray-500">Turnos</th>
-                <th className="text-center py-3 px-4 font-medium text-gray-500">Promedio/mes</th>
-                <th className="text-center py-3 px-4 font-medium text-gray-500">Participación</th>
+              <tr className="border-b border-gray-200 bg-gray-50">
+                <th className="text-left py-4 px-4 font-semibold text-gray-700 text-sm">#</th>
+                <th className="text-left py-4 px-4 font-semibold text-gray-700 text-sm">Profesional</th>
+                <th className="text-left py-4 px-4 font-semibold text-gray-700 text-sm">Especialidad</th>
+                <th className="text-center py-4 px-4 font-semibold text-gray-700 text-sm">Turnos Totales</th>
+                <th className="text-center py-4 px-4 font-semibold text-gray-700 text-sm">Promedio Mensual</th>
+                <th className="text-center py-4 px-4 font-semibold text-gray-700 text-sm">Participación</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-gray-100">
               {profesionalesFiltrados.map((prof, index) => (
-                <tr key={prof.id_profesionales} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="py-3 px-4">
-                    <div className="flex items-center justify-center w-8 h-8 rounded-full bg-gray-100 text-sm font-medium">
+                <tr key={prof.id_profesionales} className="hover:bg-gray-50 transition-colors">
+                  <td className="py-4 px-4">
+                    <div className={`flex items-center justify-center w-8 h-8 rounded-full text-sm font-semibold ${
+                      index === 0 ? 'bg-yellow-100 text-yellow-800' :
+                      index === 1 ? 'bg-gray-100 text-gray-700' :
+                      index === 2 ? 'bg-orange-100 text-orange-700' :
+                      'bg-blue-50 text-blue-600'
+                    }`}>
                       {index + 1}
                     </div>
                   </td>
-                  <td className="py-3 px-4">
+                  <td className="py-4 px-4">
                     <div>
-                      <p className="font-medium text-gray-900">{formatearNombreProfesional(prof)}</p>
+                      <p className="font-semibold text-gray-900">{formatearNombreProfesional(prof)}</p>
                       <p className="text-sm text-gray-500">{prof.email}</p>
                     </div>
                   </td>
-                  <td className="py-3 px-4">
+                  <td className="py-4 px-4">
                     <span
-                      className={`inline-flex px-2 py-1 rounded-full text-xs font-medium ${
+                      className={`inline-flex px-3 py-1 rounded-full text-xs font-medium ${
                         getEspecialidadBadgeStyle(prof.servicio)
                       }`}
                     >
                       {prof.servicio || 'Sin especialidad'}
                     </span>
                   </td>
-                  <td className="py-3 px-4 text-center">
-                    <span className="text-lg font-bold text-gray-900">{prof.total_turnos}</span>
-                    <p className="text-xs text-gray-500">{prof.promedio_turnos_mes} turnos/mes</p>
+                  <td className="py-4 px-4 text-center">
+                    <span className="text-xl font-bold text-gray-900">{prof.total_turnos}</span>
                   </td>
-                  <td className="py-3 px-4 text-center">
-                    <span className="text-sm text-gray-600">{prof.promedio_turnos_mes}</span>
+                  <td className="py-4 px-4 text-center">
+                    <span className="text-lg font-semibold text-gray-600">{prof.promedio_turnos_mes}</span>
+                    <p className="text-xs text-gray-400">turnos/mes</p>
                   </td>
-                  <td className="py-3 px-4 text-center">
-                    <div className="flex items-center justify-center">
-                      <div className="w-16 bg-gray-200 rounded-full h-2 mr-2">
+                  <td className="py-4 px-4 text-center">
+                    <div className="flex items-center justify-center space-x-3">
+                      <div className="w-20 bg-gray-200 rounded-full h-2.5">
                         <div 
-                          className="bg-purple-500 h-2 rounded-full" 
+                          className="bg-gradient-to-r from-purple-500 to-purple-600 h-2.5 rounded-full transition-all duration-300" 
                           style={{ width: `${Math.min(prof.porcentaje_participacion, 100)}%` }}
                         ></div>
                       </div>
-                      <span className="text-sm font-medium text-gray-900">
+                      <span className="text-sm font-semibold text-gray-900 min-w-[45px]">
                         {prof.porcentaje_participacion.toFixed(1)}%
                       </span>
                     </div>
@@ -442,8 +369,12 @@ export function ProfesionalesTab({ data, period }: ProfesionalesTabProps) {
         </div>
 
         {profesionalesFiltrados.length === 0 && (
-          <div className="text-center py-8">
-            <p className="text-gray-500">No hay profesionales en la especialidad seleccionada</p>
+          <div className="text-center py-12">
+            <svg className="w-12 h-12 text-gray-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+            </svg>
+            <p className="text-gray-500 text-lg">No hay profesionales en la especialidad seleccionada</p>
+            <p className="text-gray-400 text-sm mt-1">Prueba seleccionando otra especialidad</p>
           </div>
         )}
       </div>

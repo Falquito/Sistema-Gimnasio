@@ -21,25 +21,28 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("turnos");
-  const [period, setPeriod] = useState<Period>("6semanas");
+  const [period, setPeriod] = useState<Period>("6meses");
+  const [fechaDesde, setFechaDesde] = useState<string | undefined>();
+const [fechaHasta, setFechaHasta] = useState<string | undefined>();
 
   useEffect(() => {
-    const loadData = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const result = await getDashboardStats(period);
-        setData(result);
-      } catch (err) {
-        console.error("Error cargando estadísticas:", err);
-        setError("Error al cargar las estadísticas del dashboard");
-      } finally {
-        setLoading(false);
-      }
-    };
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const result = await getDashboardStats(period, fechaDesde, fechaHasta);
+      setData(result);
+    } catch (err) {
+      console.error("Error cargando estadísticas:", err);
+      setError("Error al cargar las estadísticas del dashboard");
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    loadData();
-  }, [period]);
+  
+  loadData();
+}, [period, fechaDesde, fechaHasta]);
 
   if (loading) {
     return (
@@ -67,12 +70,23 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 ">
       {/* Header */}
-      <div className="bg-white shadow-sm">
+      <div className="bg-white shadow-sm rounded-xl">
         <div className="flex justify-between items-center p-6">
           <h1 className="text-2xl font-bold text-gray-900">Dashboard Clínica</h1>
-          <PeriodSelector period={period} onPeriodChange={setPeriod} />
+          <PeriodSelector
+  period={period}
+  onPeriodChange={(p) => {
+    setPeriod(p);
+    setFechaDesde(undefined);
+    setFechaHasta(undefined);
+  }}
+  onCustomRangeChange={(desde, hasta) => {
+    setFechaDesde(desde);
+    setFechaHasta(hasta);
+  }}
+/>
         </div>
       </div>
 

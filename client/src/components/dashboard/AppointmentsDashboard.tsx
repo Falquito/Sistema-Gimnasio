@@ -627,7 +627,7 @@ const GymAppointmentsDashboard: React.FC = () => {
                 Cancelar
               </button>
               <button className="px-6 py-2.5 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-500 hover:to-green-400 text-white rounded-xl font-medium transition-all duration-200 shadow-lg shadow-green-500/25">
-                Programar Sesión
+                Programar Turno
               </button>
             </div>
           </div>

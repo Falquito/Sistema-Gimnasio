@@ -295,15 +295,30 @@ export class TurnosService {
     return this.getTurnoOrThrow(id);
   }
 
-  async obtenerEstadisticas(period: '6semanas' | '6meses' | '1año' = '6semanas', fechaDesdeParam?: string,
-    fechaHastaParam?: string) {
-    
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
+async obtenerEstadisticas(
+  period: '6semanas' | '6meses' | '1año' = '6meses',
+  fechaDesdeParam?: string,
+  fechaHastaParam?: string
+) {
+  const queryRunner = this.dataSource.createQueryRunner();
+  await queryRunner.connect();
 
-    try {
-      const ahora = new Date();
-      const fechaDesde = new Date(ahora);
+  try {
+    let fechaDesde: Date;
+    let fechaHasta: Date;
+    const ahora = new Date();
+
+    // 🔥 LÓGICA DE FECHAS: Usar parámetros personalizados o período por defecto
+    if (fechaDesdeParam && fechaHastaParam) {
+      // ✅ Modo rango personalizado
+      fechaDesde = new Date(fechaDesdeParam);
+      fechaHasta = new Date(fechaHastaParam);
+      // Asegurar que incluya todo el día final
+      fechaHasta.setHours(23, 59, 59, 999);
+    } else {
+      // ✅ Modo por período (comportamiento original)
+      fechaHasta = new Date(ahora);
+      fechaDesde = new Date(ahora);
 
       switch (period) {
         case '6semanas':
@@ -316,18 +331,33 @@ export class TurnosService {
           fechaDesde.setFullYear(fechaDesde.getFullYear() - 1);
           break;
       }
+    }
 
-      const fechaDesdeFmt = fechaDesde.toISOString().slice(0, 10);
-      const mesActual = ahora.toISOString().slice(0, 7);
-      const FK_PAC = `"idPacienteIdPaciente"`;
+    const fechaDesdeFmt = fechaDesde.toISOString().slice(0, 10);
+    const fechaHastaFmt = fechaHasta.toISOString().slice(0, 10);
+    const mesActual = ahora.toISOString().slice(0, 7);
+    const FK_PAC = `"idPacienteIdPaciente"`;
 
-      const turnosPorMes = await queryRunner.query(
-        `
+    console.log(`📊 Obteniendo estadísticas desde ${fechaDesdeFmt} hasta ${fechaHastaFmt}`);
+
+    // 🔥 METADATOS DEL FILTRO (nuevo)
+    const diasEnRango = Math.ceil((fechaHasta.getTime() - fechaDesde.getTime()) / (1000 * 60 * 60 * 24));
+    const filtroInfo = {
+      tipo: fechaDesdeParam && fechaHastaParam ? 'rango_fechas' as const : 'periodo' as const,
+      fechaDesde: fechaDesdeFmt,
+      fechaHasta: fechaHastaFmt,
+      period: period,
+      diasIncluidos: diasEnRango
+    };
+
+    // 🔥 QUERY 1: Turnos por mes (adaptada con rango de fechas)
+    const turnosPorMes = await queryRunner.query(
+      `
       WITH meses_serie AS (
         SELECT 
           generate_series(
             date_trunc('month', $1::date),
-            date_trunc('month', CURRENT_DATE),
+            date_trunc('month', $2::date),
             '1 month'::interval
           )::date AS mes_fecha
       ),
@@ -338,7 +368,7 @@ export class TurnosService {
         FROM turnos
         WHERE estado != 'CANCELADO'
           AND fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND to_date(fecha, 'YYYY-MM-DD') >= $1
+          AND to_date(fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
         GROUP BY mes_fecha
       )
       SELECT 
@@ -349,48 +379,59 @@ export class TurnosService {
       LEFT JOIN turnos_agrupados t ON m.mes_fecha = t.mes_fecha
       ORDER BY m.mes_fecha;
       `,
-        [fechaDesdeFmt]
-      );
+      [fechaDesdeFmt, fechaHastaFmt]
+    );
 
-      const turnosMesActual = await queryRunner.query(
-        `
+    // 🔥 QUERY 2: Total turnos en el rango (reemplaza turnosMesActual)
+    const turnosTotalRango = await queryRunner.query(
+      `
       SELECT COUNT(*)::int AS total
       FROM turnos
       WHERE estado != 'CANCELADO'
-        AND fecha LIKE $1 || '%';
+        AND fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date;
       `,
-        [mesActual]
-      );
+      [fechaDesdeFmt, fechaHastaFmt]
+    );
 
-      const turnosPorEstado = await queryRunner.query(`
+    // 🔥 QUERY 3: Turnos por estado (filtrado por rango)
+    const turnosPorEstado = await queryRunner.query(`
       SELECT estado, COUNT(*)::int AS total
       FROM turnos
+      WHERE fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
       GROUP BY estado;
-    `);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const turnosPorHora = await queryRunner.query(`
+    // 🔥 QUERY 4: Turnos por hora (filtrado por rango)
+    const turnosPorHora = await queryRunner.query(`
       SELECT hora_inicio AS hora, COUNT(*)::int AS total
       FROM turnos
       WHERE estado != 'CANCELADO'
         AND hora_inicio ~ '^[0-9]{2}:[0-9]{2}$'
+        AND fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
       GROUP BY hora_inicio
       ORDER BY hora_inicio;
-    `);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const turnosPorEspecialidad = await queryRunner.query(`
+    // 🔥 QUERY 5: Turnos por especialidad (filtrado por rango)
+    const turnosPorEspecialidad = await queryRunner.query(`
       SELECT 
-        COALESCE(p.servicio, 'Sin especialidad')                         AS especialidad,
-        COUNT(*)::int                                                    AS total,
-        ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2)               AS porcentaje
+        COALESCE(p.servicio, 'Sin especialidad') AS especialidad,
+        COUNT(*)::int AS total,
+        ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS porcentaje
       FROM turnos t
       LEFT JOIN profesionales p ON t.id_profesional = p.id_profesionales
       WHERE t.estado != 'CANCELADO'
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
       GROUP BY p.servicio
       ORDER BY total DESC;
-    `);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      // NUEVA QUERY: Turnos por profesional con información completa
-      const turnosPorProfesional = await queryRunner.query(`
+    // 🔥 QUERY 6: Turnos por profesional (filtrado por rango)
+    const turnosPorProfesional = await queryRunner.query(`
       SELECT 
         p.id_profesionales,
         CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
@@ -416,7 +457,7 @@ export class TurnosService {
       FROM profesionales p
       LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
         AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
       WHERE p.estado = true
       GROUP BY 
         p.id_profesionales, 
@@ -427,15 +468,15 @@ export class TurnosService {
         p.telefono,
         p.estado
       ORDER BY total_turnos DESC;
-    `, [fechaDesdeFmt]);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      // NUEVA QUERY: Evolución de turnos por profesional en el tiempo
-      const evolucionTurnosProfesional = await queryRunner.query(`
+    // 🔥 QUERY 7: Evolución turnos por profesional (filtrado por rango)
+    const evolucionTurnosProfesional = await queryRunner.query(`
       WITH meses_serie AS (
         SELECT 
           generate_series(
             date_trunc('month', $1::date),
-            date_trunc('month', CURRENT_DATE),
+            date_trunc('month', $2::date),
             '1 month'::interval
           )::date AS mes_fecha
       ),
@@ -456,7 +497,7 @@ export class TurnosService {
         INNER JOIN profesionales p ON t.id_profesional = p.id_profesionales
         WHERE t.estado != 'CANCELADO'
           AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
+          AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
           AND p.estado = true
         GROUP BY p.id_profesionales, mes_fecha
       )
@@ -473,10 +514,10 @@ export class TurnosService {
       LEFT JOIN turnos_por_mes_profesional tmp ON m.mes_fecha = tmp.mes_fecha 
         AND pa.id_profesionales = tmp.id_profesionales
       ORDER BY pa.nombre_completo, m.mes_fecha;
-    `, [fechaDesdeFmt]);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      // NUEVA QUERY: Profesional más activo del mes
-      const profesionalTopMes = await queryRunner.query(`
+    // 🔥 QUERY 8: Profesional top del período (adaptada)
+    const profesionalTopMes = await queryRunner.query(`
       SELECT 
         p.id_profesionales,
         CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
@@ -485,1087 +526,766 @@ export class TurnosService {
       FROM profesionales p
       INNER JOIN turnos t ON p.id_profesionales = t.id_profesional
       WHERE t.estado != 'CANCELADO'
-        AND t.fecha LIKE $1 || '%'
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
         AND p.estado = true
       GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio
       ORDER BY turnos_mes DESC
       LIMIT 1;
-    `, [mesActual]);
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      // 🔥 NUEVA QUERY: Pacientes por obra social
-      const pacientesPorObraSocial = await queryRunner.query(`
-        SELECT 
-          COALESCE(os.nombre, 'Sin obra social') AS nombre_obra_social,
-          COUNT(p.id_paciente)::int AS cantidad_pacientes,
-          ROUND(COUNT(p.id_paciente) * 100.0 / SUM(COUNT(p.id_paciente)) OVER (), 2) AS porcentaje_participacion,
-          os.id_os,
-          os.fecha_alta
-        FROM paciente p
-        LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
-        WHERE p.estado = true
-        GROUP BY os.id_os, os.nombre, os.fecha_alta
-        ORDER BY cantidad_pacientes DESC;
-      `);
-
-      // 🔥 NUEVA QUERY: Turnos por obra social en el período
-      const turnosPorObraSocial = await queryRunner.query(`
-        SELECT 
-          COALESCE(os.nombre, 'Sin obra social') AS nombre_obra_social,
-          COUNT(t.id_turno)::int AS cantidad_turnos,
-          COUNT(DISTINCT p.id_paciente)::int AS pacientes_unicos,
-          ROUND(AVG(CASE WHEN t.estado = 'COMPLETADO' THEN 1.0 ELSE 0.0 END) * 100, 2) AS tasa_completacion,
-          os.id_os
-        FROM turnos t
-        INNER JOIN paciente p ON t.${FK_PAC} = p.id_paciente
-        LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
-        WHERE t.estado != 'CANCELADO'
-          AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-        GROUP BY os.id_os, os.nombre
-        ORDER BY cantidad_turnos DESC;
-      `, [fechaDesdeFmt]);
-
-      // 🔥 NUEVA QUERY: Obra social más utilizada del período
-      const obraSocialTop = await queryRunner.query(`
-        SELECT 
-          COALESCE(os.nombre, 'Sin obra social') AS nombre_obra_social,
-          COUNT(DISTINCT p.id_paciente)::int AS pacientes_periodo,
-          COUNT(t.id_turno)::int AS turnos_periodo,
-          ROUND(COUNT(t.id_turno) / NULLIF(COUNT(DISTINCT p.id_paciente), 0), 2) AS promedio_turnos_paciente
-        FROM turnos t
-        INNER JOIN paciente p ON t.${FK_PAC} = p.id_paciente
-        LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
-        WHERE t.estado != 'CANCELADO'
-          AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-        GROUP BY os.id_os, os.nombre
-        ORDER BY pacientes_periodo DESC
-        LIMIT 1;
-      `, [fechaDesdeFmt]);
-
-      // 🔥 NUEVA QUERY: Estadísticas generales de obras sociales
-      const estadisticasGeneralesOS = await queryRunner.query(`
-        SELECT 
-          COUNT(DISTINCT os.id_os) FILTER (WHERE os.id_os IS NOT NULL)::int AS obras_sociales_activas,
-          COUNT(DISTINCT p.id_paciente)::int AS total_pacientes,
-          COUNT(DISTINCT p.id_paciente) FILTER (WHERE p."obraSocialIdOs" IS NOT NULL)::int AS pacientes_con_obra_social,
-          ROUND(
-            COUNT(DISTINCT p.id_paciente) FILTER (WHERE p."obraSocialIdOs" IS NOT NULL) * 100.0 
-            / NULLIF(COUNT(DISTINCT p.id_paciente), 0), 2
-          ) AS porcentaje_cobertura
-        FROM paciente p
-        LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
-        WHERE p.estado = true;
-      `);
-
-      const pacientesActivosPorMes = await queryRunner.query(
-        `
-  WITH meses_serie AS (
-    SELECT 
-      generate_series(
-        date_trunc('month', $1::date),
-        date_trunc('month', CURRENT_DATE),
-        '1 month'::interval
-      )::date AS mes_fecha
-  ),
-  pacientes_por_mes AS (
-    SELECT 
-      date_trunc('month', to_date(t.fecha, 'YYYY-MM-DD'))::date AS mes_fecha,
-      COUNT(DISTINCT t.${FK_PAC})::int AS activos
-    FROM turnos t
-    WHERE t.estado != 'CANCELADO'
-      AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-    GROUP BY mes_fecha
-  )
-  SELECT 
-    TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
-    EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
-    EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
-    COALESCE(p.activos, 0)::int AS activos
-  FROM meses_serie m
-  LEFT JOIN pacientes_por_mes p ON m.mes_fecha = p.mes_fecha
-  ORDER BY m.mes_fecha;
-  `,
-        [fechaDesdeFmt]
-      );
-
-      const pacientesPorMes = await queryRunner.query(
-        `
-  WITH meses_serie AS (
-    SELECT 
-      generate_series(
-        date_trunc('month', $1::date),
-        date_trunc('month', CURRENT_DATE),
-        '1 month'::interval
-      )::date AS mes_fecha
-  ),
-  primeras AS (
-    SELECT
-      ${FK_PAC} AS pac_id,
-      date_trunc('month', MIN(to_date(fecha,'YYYY-MM-DD')))::date AS primera_mes
-    FROM turnos
-    WHERE fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND estado != 'CANCELADO'  
-    GROUP BY ${FK_PAC}
-  ),
-  nuevos_por_mes AS (
-    SELECT
-      primera_mes AS mes_fecha,
-      COUNT(*)::int AS nuevos
-    FROM primeras
-    WHERE primera_mes >= $1::date
-    GROUP BY primera_mes
-  )
-  SELECT
-    TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
-    EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
-    EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
-    COALESCE(n.nuevos, 0)::int AS nuevos
-  FROM meses_serie m
-  LEFT JOIN nuevos_por_mes n ON m.mes_fecha = n.mes_fecha
-  ORDER BY m.mes_fecha;
-  `,
-        [fechaDesdeFmt]
-      );
-
-      // Conteos de pacientes (tabla paciente)
-      const pacientes = await queryRunner.query(`
-      SELECT
-        COUNT(*) FILTER (WHERE estado = true)  ::int AS activos,
-        COUNT(*) FILTER (WHERE estado = false) ::int AS inactivos,
-        COUNT(*)                               ::int AS total
-      FROM paciente;
+    // 🔥 QUERY 9: Pacientes por obra social (sin cambios - no depende de fechas)
+    const pacientesPorObraSocial = await queryRunner.query(`
+      SELECT 
+        COALESCE(os.nombre, 'Sin obra social') AS nombre_obra_social,
+        COUNT(p.id_paciente)::int AS cantidad_pacientes,
+        ROUND(COUNT(p.id_paciente) * 100.0 / SUM(COUNT(p.id_paciente)) OVER (), 2) AS porcentaje_participacion,
+        os.id_os,
+        os.fecha_alta
+      FROM paciente p
+      LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
+      WHERE p.estado = true
+      GROUP BY os.id_os, os.nombre, os.fecha_alta
+      ORDER BY cantidad_pacientes DESC;
     `);
 
-      // Pacientes NUEVOS de este mes = primer turno cae en este mes
-      const pacientesNuevosMesRow = await queryRunner.query(
-        `
-      WITH primeras AS (
-        SELECT
-          ${FK_PAC}                                AS pac_id,
-          MIN(to_date(fecha,'YYYY-MM-DD'))         AS primera
-        FROM turnos
-        WHERE fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        GROUP BY ${FK_PAC}
+    // 🔥 QUERY 10: Turnos por obra social (filtrado por rango)
+    const turnosPorObraSocial = await queryRunner.query(`
+      SELECT 
+        COALESCE(os.nombre, 'Sin obra social') AS nombre_obra_social,
+        COUNT(t.id_turno)::int AS cantidad_turnos,
+        COUNT(DISTINCT p.id_paciente)::int AS pacientes_unicos,
+        ROUND(AVG(CASE WHEN t.estado = 'COMPLETADO' THEN 1.0 ELSE 0.0 END) * 100, 2) AS tasa_completacion,
+        os.id_os
+      FROM turnos t
+      INNER JOIN paciente p ON t.${FK_PAC} = p.id_paciente
+      LEFT JOIN "obra_social" os ON p."obraSocialIdOs" = os.id_os
+      WHERE t.estado != 'CANCELADO'
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+      GROUP BY os.id_os, os.nombre
+      ORDER BY cantidad_turnos DESC;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
+
+    // Pacientes (usando filtros de fecha para actividad)
+    const pacientes = await queryRunner.query(`
+      SELECT 
+        COUNT(DISTINCT CASE WHEN t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' 
+                            AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date 
+                            THEN p.id_paciente END)::int AS activos,
+        COUNT(DISTINCT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM turnos t2 
+          WHERE t2.${FK_PAC} = p.id_paciente 
+            AND t2.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND to_date(t2.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        ) THEN p.id_paciente END)::int AS inactivos,
+        COUNT(DISTINCT p.id_paciente)::int AS total
+      FROM paciente p
+      LEFT JOIN turnos t ON t.${FK_PAC} = p.id_paciente
+      WHERE p.estado = true;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
+
+    // Pacientes por mes (con filtro de fechas)
+    const pacientesPorMes = await queryRunner.query(`
+      WITH meses_serie AS (
+        SELECT 
+          generate_series(
+            date_trunc('month', $1::date),
+            date_trunc('month', $2::date),
+            '1 month'::interval
+          )::date AS mes_fecha
+      ),
+      pacientes_nuevos AS (
+        SELECT 
+          date_trunc('month', to_date(t.fecha, 'YYYY-MM-DD'))::date AS mes_fecha,
+          COUNT(DISTINCT t.${FK_PAC})::int AS nuevos
+        FROM turnos t
+        WHERE t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        GROUP BY mes_fecha
       )
-      SELECT COUNT(*)::int AS total
-      FROM primeras
-      WHERE TO_CHAR(primera, 'YYYY-MM') = $1;
-      `,
-        [mesActual]
-      );
+      SELECT 
+        TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
+        EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
+        EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
+        COALESCE(pn.nuevos, 0)::int AS nuevos
+      FROM meses_serie m
+      LEFT JOIN pacientes_nuevos pn ON m.mes_fecha = pn.mes_fecha
+      ORDER BY m.mes_fecha;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const horaPico =
-        turnosPorHora.length > 0
-          ? turnosPorHora.reduce((max: any, curr: any) =>
-            Number(curr.total) > Number(max.total) ? curr : max
-          )
-          : { hora: '16:00', total: 0 };
+    // Pacientes activos por mes (con filtro de fechas)
+    const pacientesActivosPorMes = await queryRunner.query(`
+      WITH meses_serie AS (
+        SELECT 
+          generate_series(
+            date_trunc('month', $1::date),
+            date_trunc('month', $2::date),
+            '1 month'::interval
+          )::date AS mes_fecha
+      ),
+      pacientes_activos AS (
+        SELECT 
+          date_trunc('month', to_date(t.fecha, 'YYYY-MM-DD'))::date AS mes_fecha,
+          COUNT(DISTINCT t.${FK_PAC})::int AS activos
+        FROM turnos t
+        WHERE t.estado != 'CANCELADO'
+          AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        GROUP BY mes_fecha
+      )
+      SELECT 
+        TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
+        EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
+        EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
+        COALESCE(pa.activos, 0)::int AS activos
+      FROM meses_serie m
+      LEFT JOIN pacientes_activos pa ON m.mes_fecha = pa.mes_fecha
+      ORDER BY m.mes_fecha;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const especialidadTop =
-        turnosPorEspecialidad.length > 0
-          ? turnosPorEspecialidad[0]
-          : { especialidad: 'N/A', porcentaje: 0 };
-
-      const totalTurnos = turnosPorMes.reduce(
-        (sum: number, m: any) => sum + Number(m.total),
-        0
-      );
-      const promedioMensual =
-        turnosPorMes.length > 0 ? Math.round(totalTurnos / turnosPorMes.length) : 0;
-      const promedioSemanal = Math.round(promedioMensual / 4.3);
-
-      const mesAnterior = new Date(ahora);
-      mesAnterior.setMonth(mesAnterior.getMonth() - 1);
-      const fechaMesAnterior = mesAnterior.toISOString().slice(0, 7);
-
-      const turnosMesAnterior = await queryRunner.query(
-        `
-      SELECT COUNT(*)::int AS total
-      FROM turnos
-      WHERE estado != 'CANCELADO'
-        AND fecha LIKE $1 || '%';
-      `,
-        [fechaMesAnterior]
-      );
-
-      const totalMesActual = Number(turnosMesActual[0]?.total || 0);
-      const totalMesAnt = Number(turnosMesAnterior[0]?.total || 0);
-      const crecimiento =
-        totalMesAnt > 0
-          ? Math.round(((totalMesActual - totalMesAnt) / totalMesAnt) * 100)
-          : 0;
-
-      const incrementoPacientes = Number(pacientesNuevosMesRow[0]?.total || 0);
-
-      // Datos del profesional top
-      const profesionalTop = profesionalTopMes[0] || {
-        nombre_completo: 'N/A',
-        servicio: 'N/A',
-        turnos_mes: 0
-      };
-
-      // 🔥 Datos de la obra social top
-      const obraSocialTopData = obraSocialTop[0] || {
-        nombre_obra_social: 'N/A',
-        pacientes_periodo: 0,
-        turnos_periodo: 0,
-        promedio_turnos_paciente: 0
-      };
-
-      const capacidadVsUso = await queryRunner.query(`
-  WITH capacidad_profesionales AS (
-    SELECT 
-      p.id_profesionales,
-      CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
-      p.servicio,
-      p.hora_inicio_laboral,
-      p.hora_fin_laboral,
-      -- Calcular horas trabajadas por día desde campos text
-      CASE 
-        WHEN p.hora_inicio_laboral IS NOT NULL 
-         AND p.hora_fin_laboral IS NOT NULL 
-         AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-         AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-        THEN 
-          EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-        ELSE 8 -- Valor por defecto de 8 horas
-      END AS horas_por_dia,
-      -- Capacidad total por período
-      CASE 
-        WHEN $2 = '6semanas' THEN 
-          42 * CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
+    // 🔥 DEMOGRAFÍA DE PACIENTES (usando datos de todos los pacientes para mejor análisis)
+    const demografiaPacientes = await queryRunner.query(`
+      WITH edades_calculadas AS (
+        SELECT 
+          p.id_paciente,
+          p.fecha_nacimiento,
+          p.genero,
+          CASE 
+            WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
+            ELSE NULL
+          END AS edad
+        FROM paciente p
+        WHERE p.estado = true
+      ),
+      rangos_edad AS (
+        SELECT 
+          CASE 
+            WHEN edad IS NULL THEN 'Sin datos'
+            WHEN edad < 18 THEN '0-17'
+            WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+            WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+            WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+            WHEN edad > 60 THEN '61+'
+            ELSE 'Sin datos'
+          END AS rango,
+          COUNT(*)::int AS cantidad,
+          ROUND(AVG(edad), 1) AS edad_promedio_rango
+        FROM edades_calculadas
+        WHERE edad IS NOT NULL
+        GROUP BY 
+          CASE 
+            WHEN edad IS NULL THEN 'Sin datos'
+            WHEN edad < 18 THEN '0-17'
+            WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+            WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+            WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+            WHEN edad > 60 THEN '61+'
+            ELSE 'Sin datos'
           END
-        WHEN $2 = '6meses' THEN 
-          182 * CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        WHEN $2 = '1año' THEN 
-          365 * CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        ELSE 336 -- Fallback para 6 semanas * 8 horas
-      END AS capacidad_total_periodo
-    FROM profesionales p
-    WHERE p.estado = true
-  ),
-  turnos_utilizados AS (
-    SELECT 
-      t.id_profesional,
-      COUNT(*)::int AS turnos_utilizados
-    FROM turnos t
-    WHERE t.estado != 'CANCELADO'
-      AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-    GROUP BY t.id_profesional
-  )
-  SELECT 
-    cp.id_profesionales,
-    cp.nombre_completo,
-    cp.servicio,
-    cp.hora_inicio_laboral,
-    cp.hora_fin_laboral,
-    cp.horas_por_dia,
-    cp.capacidad_total_periodo AS capacidad_total,
-    COALESCE(tu.turnos_utilizados, 0) AS turnos_utilizados,
-    (cp.capacidad_total_periodo - COALESCE(tu.turnos_utilizados, 0)) AS turnos_disponibles,
-    CASE 
-      WHEN cp.capacidad_total_periodo > 0 
-      THEN ROUND((COALESCE(tu.turnos_utilizados, 0) * 100.0) / cp.capacidad_total_periodo, 2)
-      ELSE 0 
-    END AS porcentaje_uso
-  FROM capacidad_profesionales cp
-  LEFT JOIN turnos_utilizados tu ON cp.id_profesionales = tu.id_profesional
-  ORDER BY porcentaje_uso DESC;
-`, [fechaDesdeFmt, period]);
+      )
+      SELECT 
+        rango,
+        cantidad,
+        edad_promedio_rango,
+        ROUND(cantidad * 100.0 / SUM(cantidad) OVER (), 1) AS porcentaje,
+        CASE rango
+          WHEN '0-17' THEN 1
+          WHEN '18-30' THEN 2
+          WHEN '31-45' THEN 3
+          WHEN '46-60' THEN 4
+          WHEN '61+' THEN 5
+          ELSE 6
+        END AS orden
+      FROM rangos_edad
+      ORDER BY orden;
+    `, []);
 
-      // 2. Estadísticas generales de capacidad
-      const estadisticasCapacidad = await queryRunner.query(`
-  WITH capacidad_total AS (
-    SELECT 
-      SUM(
+    // 🔥 ESTADÍSTICAS GENERALES DE EDAD
+    const estadisticasEdad = await queryRunner.query(`
+      WITH edades_calculadas AS (
+        SELECT 
+          CASE 
+            WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
+            ELSE NULL
+          END AS edad
+        FROM paciente p
+        WHERE p.estado = true
+          AND p.fecha_nacimiento IS NOT NULL
+      )
+      SELECT 
+        COUNT(*)::int AS total_pacientes_con_edad,
+        ROUND(AVG(edad), 1) AS edad_promedio,
+        MIN(edad)::int AS edad_minima,
+        MAX(edad)::int AS edad_maxima,
+        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY edad)::int AS mediana_edad,
+        (
+          SELECT 
+            CASE 
+              WHEN edad < 18 THEN '0-17'
+              WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+              WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+              WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+              WHEN edad > 60 THEN '61+'
+            END as rango_moda
+          FROM edades_calculadas
+          WHERE edad IS NOT NULL
+          GROUP BY 
+            CASE 
+              WHEN edad < 18 THEN '0-17'
+              WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+              WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+              WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+              WHEN edad > 60 THEN '61+'
+            END
+          ORDER BY COUNT(*) DESC
+          LIMIT 1
+        ) AS rango_mas_comun
+      FROM edades_calculadas
+      WHERE edad IS NOT NULL;
+    `, []);
+
+    // 🔥 DISTRIBUCIÓN POR GÉNERO Y EDAD
+    const distribucionGeneroEdad = await queryRunner.query(`
+      WITH edades_calculadas AS (
+        SELECT 
+          p.genero,
+          CASE 
+            WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
+            ELSE NULL
+          END AS edad
+        FROM paciente p
+        WHERE p.estado = true
+      )
+      SELECT 
+        COALESCE(genero, 'Sin especificar') as genero,
         CASE 
-          WHEN $2 = '6semanas' THEN 42 * 
-            CASE 
-              WHEN hora_inicio_laboral IS NOT NULL 
-               AND hora_fin_laboral IS NOT NULL 
-               AND hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (hora_fin_laboral::time - hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '6meses' THEN 182 * 
-            CASE 
-              WHEN hora_inicio_laboral IS NOT NULL 
-               AND hora_fin_laboral IS NOT NULL 
-               AND hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (hora_fin_laboral::time - hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '1año' THEN 365 * 
-            CASE 
-              WHEN hora_inicio_laboral IS NOT NULL 
-               AND hora_fin_laboral IS NOT NULL 
-               AND hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (hora_fin_laboral::time - hora_inicio_laboral::time))
-              ELSE 8
-            END
+          WHEN edad IS NULL THEN 'Sin datos'
+          WHEN edad < 18 THEN '0-17'
+          WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+          WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+          WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+          WHEN edad > 60 THEN '61+'
+          ELSE 'Sin datos'
+        END AS rango_edad,
+        COUNT(*)::int AS cantidad,
+        ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1) AS porcentaje
+      FROM edades_calculadas
+      GROUP BY genero, 
+        CASE 
+          WHEN edad IS NULL THEN 'Sin datos'
+          WHEN edad < 18 THEN '0-17'
+          WHEN edad >= 18 AND edad <= 30 THEN '18-30'
+          WHEN edad >= 31 AND edad <= 45 THEN '31-45'
+          WHEN edad >= 46 AND edad <= 60 THEN '46-60'
+          WHEN edad > 60 THEN '61+'
+          ELSE 'Sin datos'
         END
-      )::int AS capacidad_total_sistema
-    FROM profesionales
-    WHERE estado = true
-  ),
-  turnos_total AS (
-    SELECT COUNT(*)::int AS turnos_utilizados_sistema
-    FROM turnos
-    WHERE estado != 'CANCELADO'
-      AND fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(fecha, 'YYYY-MM-DD') >= $1
-  )
-  SELECT 
-    ct.capacidad_total_sistema,
-    tt.turnos_utilizados_sistema,
-    (ct.capacidad_total_sistema - tt.turnos_utilizados_sistema) AS turnos_disponibles_sistema,
-    CASE 
-      WHEN ct.capacidad_total_sistema > 0 
-      THEN ROUND((tt.turnos_utilizados_sistema * 100.0) / ct.capacidad_total_sistema, 2)
-      ELSE 0 
-    END AS uso_promedio_sistema
-  FROM capacidad_total ct, turnos_total tt;
-`, [fechaDesdeFmt, period]);
+      ORDER BY genero, rango_edad;
+    `, []);
 
-      // 3. Extremos de utilización (separados para evitar UNION ALL)
-      const profesionalMejor = await queryRunner.query(`
-  WITH utilizacion_profesionales AS (
-    SELECT 
-      p.id_profesionales,
-      CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
-      p.servicio,
-      CASE 
-        WHEN $2 = '6semanas' THEN 42 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        WHEN $2 = '6meses' THEN 182 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        WHEN $2 = '1año' THEN 365 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-      END AS capacidad_total,
-      COUNT(t.id_turno) AS turnos_utilizados,
-      CASE 
-        WHEN CASE 
-          WHEN $2 = '6semanas' THEN 42 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '6meses' THEN 182 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '1año' THEN 365 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-        END > 0 
-        THEN ROUND((COUNT(t.id_turno) * 100.0) / 
-          CASE 
-            WHEN $2 = '6semanas' THEN 42 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-            WHEN $2 = '6meses' THEN 182 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-            WHEN $2 = '1año' THEN 365 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-          END, 2)
-        ELSE 0 
-      END AS porcentaje_uso
-    FROM profesionales p
-    LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
-      AND t.estado != 'CANCELADO'
-      AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-    WHERE p.estado = true
-    GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio, p.hora_inicio_laboral, p.hora_fin_laboral
-  )
-  SELECT 
-    'mejor' as tipo,
-    nombre_completo,
-    servicio,
-    capacidad_total,
-    turnos_utilizados,
-    porcentaje_uso
-  FROM utilizacion_profesionales
-  ORDER BY porcentaje_uso DESC, turnos_utilizados DESC
-  LIMIT 1;
-`, [fechaDesdeFmt, period]);
+    // 🔥 EVOLUCIÓN MENSUAL DE EDADES
+    const evolucionEdadMensual = await queryRunner.query(`
+      WITH meses_base AS (
+        SELECT 
+          generate_series(
+            date_trunc('month', $1::date),
+            date_trunc('month', $2::date),
+            '1 month'::interval
+          )::date AS mes_fecha
+      )
+      SELECT 
+        TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
+        EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
+        EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
+        0::int AS rango_0_17,
+        0::int AS rango_18_30,
+        0::int AS rango_31_45,
+        0::int AS rango_46_60,
+        0::int AS rango_61_mas
+      FROM meses_base m
+      ORDER BY m.mes_fecha;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const profesionalPeor = await queryRunner.query(`
-  WITH utilizacion_profesionales AS (
-    SELECT 
-      p.id_profesionales,
-      CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
-      p.servicio,
-      CASE 
-        WHEN $2 = '6semanas' THEN 42 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        WHEN $2 = '6meses' THEN 182 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-        WHEN $2 = '1año' THEN 365 * 
-          CASE 
-            WHEN p.hora_inicio_laboral IS NOT NULL 
-             AND p.hora_fin_laboral IS NOT NULL 
-             AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-             AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-            THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-            ELSE 8
-          END
-      END AS capacidad_total,
-      COUNT(t.id_turno) AS turnos_utilizados,
-      CASE 
-        WHEN CASE 
-          WHEN $2 = '6semanas' THEN 42 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '6meses' THEN 182 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-          WHEN $2 = '1año' THEN 365 * 
-            CASE 
-              WHEN p.hora_inicio_laboral IS NOT NULL 
-               AND p.hora_fin_laboral IS NOT NULL 
-               AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-               AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-              THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-              ELSE 8
-            END
-        END > 0 
-        THEN ROUND((COUNT(t.id_turno) * 100.0) / 
-          CASE 
-            WHEN $2 = '6semanas' THEN 42 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-            WHEN $2 = '6meses' THEN 182 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-            WHEN $2 = '1año' THEN 365 * 
-              CASE 
-                WHEN p.hora_inicio_laboral IS NOT NULL 
-                 AND p.hora_fin_laboral IS NOT NULL 
-                 AND p.hora_inicio_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                 AND p.hora_fin_laboral ~ '^[0-9]{1,2}:[0-9]{2}$'
-                THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
-                ELSE 8
-              END
-          END, 2)
-        ELSE 0 
-      END AS porcentaje_uso
-    FROM profesionales p
-    LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
-      AND t.estado != 'CANCELADO'
-      AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(t.fecha, 'YYYY-MM-DD') >= $1
-    WHERE p.estado = true
-    GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio, p.hora_inicio_laboral, p.hora_fin_laboral
-  )
-  SELECT 
-    'peor' as tipo,
-    nombre_completo,
-    servicio,
-    capacidad_total,
-    turnos_utilizados,
-    porcentaje_uso
-  FROM utilizacion_profesionales
-  WHERE porcentaje_uso > 0
-  ORDER BY porcentaje_uso ASC, turnos_utilizados ASC
-  LIMIT 1;
-`, [fechaDesdeFmt, period]);
+    // ===== SECCIÓN CAPACIDAD VS USO =====
 
-  const diagnosticosCIE10 = await queryRunner.query(`
-  WITH diagnosticos_agrupados AS (
-    SELECT 
-      d.codigo_cie,
-      d.sintomas_principales,
-      COUNT(*)::int AS cantidad,
-      ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS porcentaje
-    FROM diagnosticos d
-    WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-      AND d.estado = 'ACTIVO'
-      AND d.codigo_cie IS NOT NULL
-      AND d.codigo_cie != ''
-    GROUP BY d.codigo_cie, d.sintomas_principales
-  )
-  SELECT 
-    codigo_cie,
-    sintomas_principales,
-    cantidad,
-    porcentaje,
-    ROW_NUMBER() OVER (ORDER BY cantidad DESC) AS ranking
-  FROM diagnosticos_agrupados
-  ORDER BY cantidad DESC;
-`, [fechaDesdeFmt]);
+    // Query: Capacidad vs uso por profesional
+    const capacidadVsUso = await queryRunner.query(`
+      SELECT 
+        p.id_profesionales,
+        CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
+        p.servicio,
+        COALESCE(p.hora_inicio_laboral::text, '09:00') AS hora_inicio_laboral,
+        COALESCE(p.hora_fin_laboral::text, '17:00') AS hora_fin_laboral,
+        -- Calcular horas por día (asumiendo TIME format)
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))::int
+          ELSE 8  -- Default 8 horas por día
+        END AS horas_por_dia,
+        -- Capacidad total en el período (días * horas)
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+          ELSE ($2::date - $1::date + 1) * 8  -- Default 8 horas
+        END::int AS capacidad_total,
+        -- Turnos utilizados en el período
+        COUNT(t.id_turno)::int AS turnos_utilizados,
+        -- Turnos disponibles
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN (($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))) - COUNT(t.id_turno)
+          ELSE (($2::date - $1::date + 1) * 8) - COUNT(t.id_turno)
+        END::int AS turnos_disponibles,
+        -- Porcentaje de uso
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))), 0), 2)
+          ELSE ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * 8), 0), 2)
+        END AS porcentaje_uso
+      FROM profesionales p
+      LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND t.estado != 'CANCELADO'
+      WHERE p.estado = true
+      GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio, p.hora_inicio_laboral, p.hora_fin_laboral
+      ORDER BY porcentaje_uso DESC;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-// 🔥 QUERY CORREGIDA: Estadísticas generales de diagnósticos
-const estadisticasDiagnosticos = await queryRunner.query(`
-  SELECT 
-    COUNT(*)::int AS total_diagnosticos,
-    COUNT(DISTINCT d.codigo_cie)::int AS codigos_unicos,
-    -- Diagnóstico más frecuente
-    (
-      SELECT d.codigo_cie 
-      FROM diagnosticos d 
+    // Query: Estadísticas generales de capacidad
+    const estadisticasCapacidad = await queryRunner.query(`
+      SELECT 
+        -- Capacidad total del sistema
+        SUM(
+          CASE 
+            WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+            THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+            ELSE ($2::date - $1::date + 1) * 8
+          END
+        )::int AS capacidad_total_sistema,
+        -- Turnos utilizados del sistema
+        COUNT(t.id_turno)::int AS turnos_utilizados_sistema,
+        -- Turnos disponibles del sistema
+        (SUM(
+          CASE 
+            WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+            THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+            ELSE ($2::date - $1::date + 1) * 8
+          END
+        ) - COUNT(t.id_turno))::int AS turnos_disponibles_sistema,
+        -- Uso promedio del sistema
+        ROUND(COUNT(t.id_turno) * 100.0 / NULLIF(SUM(
+          CASE 
+            WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+            THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+            ELSE ($2::date - $1::date + 1) * 8
+          END
+        ), 0), 2) AS uso_promedio_sistema
+      FROM profesionales p
+      LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND t.estado != 'CANCELADO'
+      WHERE p.estado = true;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
+
+    // Query: Profesional con mejor utilización
+    const profesionalMejor = await queryRunner.query(`
+      SELECT 
+        CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
+        p.servicio,
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+          ELSE ($2::date - $1::date + 1) * 8
+        END::int AS capacidad_total,
+        COUNT(t.id_turno)::int AS turnos_utilizados,
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))), 0), 2)
+          ELSE ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * 8), 0), 2)
+        END AS porcentaje_uso
+      FROM profesionales p
+      LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND t.estado != 'CANCELADO'
+      WHERE p.estado = true
+      GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio, p.hora_inicio_laboral, p.hora_fin_laboral
+      HAVING COUNT(t.id_turno) > 0
+      ORDER BY porcentaje_uso DESC
+      LIMIT 1;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
+
+    // Query: Profesional con peor utilización
+    const profesionalPeor = await queryRunner.query(`
+      SELECT 
+        CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
+        p.servicio,
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))
+          ELSE ($2::date - $1::date + 1) * 8
+        END::int AS capacidad_total,
+        COUNT(t.id_turno)::int AS turnos_utilizados,
+        CASE 
+          WHEN p.hora_inicio_laboral IS NOT NULL AND p.hora_fin_laboral IS NOT NULL 
+          THEN ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * EXTRACT(HOUR FROM (p.hora_fin_laboral::time - p.hora_inicio_laboral::time))), 0), 2)
+          ELSE ROUND(COUNT(t.id_turno) * 100.0 / NULLIF((($2::date - $1::date + 1) * 8), 0), 2)
+        END AS porcentaje_uso
+      FROM profesionales p
+      LEFT JOIN turnos t ON p.id_profesionales = t.id_profesional 
+        AND t.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(t.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND t.estado != 'CANCELADO'
+      WHERE p.estado = true
+      GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio, p.hora_inicio_laboral, p.hora_fin_laboral
+      HAVING COUNT(t.id_turno) > 0
+      ORDER BY porcentaje_uso ASC
+      LIMIT 1;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
+
+    // ===== SECCIÓN DIAGNÓSTICOS CIE-10 =====
+
+    // Query: Distribución de diagnósticos CIE-10
+    const diagnosticosCIE10 = await queryRunner.query(`
+      SELECT 
+        d.codigo_cie AS codigo_cie,
+        d.sintomas_principales,
+        COUNT(*)::int AS cantidad,
+        ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS porcentaje,
+        ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC) AS ranking
+      FROM diagnosticos d
       WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
+        AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
         AND d.estado = 'ACTIVO'
         AND d.codigo_cie IS NOT NULL
-      GROUP BY d.codigo_cie 
-      ORDER BY COUNT(*) DESC 
-      LIMIT 1
-    ) AS diagnostico_principal_codigo,
-    (
-      SELECT d.sintomas_principales 
-      FROM diagnosticos d 
-      WHERE d.codigo_cie = (
-        SELECT d2.codigo_cie 
-        FROM diagnosticos d2 
-        WHERE d2.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND to_date(d2.fecha, 'YYYY-MM-DD') >= $1
-          AND d2.estado = 'ACTIVO'
-          AND d2.codigo_cie IS NOT NULL
-        GROUP BY d2.codigo_cie 
-        ORDER BY COUNT(*) DESC 
-        LIMIT 1
-      )
-      AND d.sintomas_principales IS NOT NULL
-      LIMIT 1
-    ) AS diagnostico_principal_descripcion
-  FROM diagnosticos d
-  WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-    AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-    AND d.estado = 'ACTIVO';
-`, [fechaDesdeFmt]);
+        AND d.codigo_cie != ''
+      GROUP BY d.codigo_cie, d.sintomas_principales
+      ORDER BY cantidad DESC;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-// 🔥 QUERY CORREGIDA: Evolución temporal de diagnósticos por mes
-const evolucionDiagnosticos = await queryRunner.query(`
-  WITH meses_serie AS (
-    SELECT 
-      generate_series(
-        date_trunc('month', $1::date),
-        date_trunc('month', CURRENT_DATE),
-        '1 month'::interval
-      )::date AS mes_fecha
-  ),
-  diagnosticos_por_mes AS (
-    SELECT 
-      date_trunc('month', to_date(d.fecha, 'YYYY-MM-DD'))::date AS mes_fecha,
-      COUNT(*)::int AS total_diagnosticos
-    FROM diagnosticos d
-    WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-      AND d.estado = 'ACTIVO'
-    GROUP BY mes_fecha
-  )
-  SELECT 
-    TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
-    EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
-    EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
-    COALESCE(dpm.total_diagnosticos, 0)::int AS total_diagnosticos
-  FROM meses_serie m
-  LEFT JOIN diagnosticos_por_mes dpm ON m.mes_fecha = dpm.mes_fecha
-  ORDER BY m.mes_fecha;
-`, [fechaDesdeFmt]);
-
-// 🔥 QUERY CORREGIDA: Top 5 diagnósticos más frecuentes
-const top5Diagnosticos = await queryRunner.query(`
-  SELECT 
-    d.codigo_cie,
-    d.sintomas_principales,
-    COUNT(*)::int AS cantidad,
-    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS porcentaje
-  FROM diagnosticos d
-  WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-    AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-    AND d.estado = 'ACTIVO'
-    AND d.codigo_cie IS NOT NULL
-    AND d.codigo_cie != ''
-  GROUP BY d.codigo_cie, d.sintomas_principales
-  ORDER BY cantidad DESC
-  LIMIT 5;
-`, [fechaDesdeFmt]);
-
-// 🔥 QUERY CORREGIDA: Diagnósticos por profesional
-const diagnosticosPorProfesional = await queryRunner.query(`
-  SELECT 
-    p.id_profesionales,
-    CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
-    p.servicio,
-    COUNT(d.id_diagnostico)::int AS total_diagnosticos,
-    COUNT(DISTINCT d.codigo_cie)::int AS codigos_diferentes,
-    STRING_AGG(
-      DISTINCT d.codigo_cie, 
-      ', ' 
-      ORDER BY d.codigo_cie
-    ) FILTER (WHERE d.codigo_cie IS NOT NULL) AS principales_diagnosticos
-  FROM profesionales p
-  LEFT JOIN diagnosticos d ON p.id_profesionales = d.id_profesional
-    AND d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-    AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-    AND d.estado = 'ACTIVO'
-  WHERE p.estado = true
-  GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio
-  ORDER BY total_diagnosticos DESC;
-`, [fechaDesdeFmt]);
-
-// 🔥 QUERY CORREGIDA: Análisis de categorías CIE-10
-const categoriasCIE10 = await queryRunner.query(`
-  WITH categorias AS (
-    SELECT 
-      LEFT(d.codigo_cie, 1) AS categoria,
-      CASE 
-        WHEN LEFT(d.codigo_cie, 1) = 'A' OR LEFT(d.codigo_cie, 1) = 'B' THEN 'Infecciosas y parasitarias'
-        WHEN LEFT(d.codigo_cie, 1) = 'C' OR LEFT(d.codigo_cie, 1) = 'D' THEN 'Neoplasias'
-        WHEN LEFT(d.codigo_cie, 1) = 'E' THEN 'Endocrinas y metabólicas'
-        WHEN LEFT(d.codigo_cie, 1) = 'F' THEN 'Trastornos mentales'
-        WHEN LEFT(d.codigo_cie, 1) = 'G' THEN 'Sistema nervioso'
-        WHEN LEFT(d.codigo_cie, 1) = 'H' THEN 'Ojo/oído y anexos'
-        WHEN LEFT(d.codigo_cie, 1) = 'I' THEN 'Sistema circulatorio'
-        WHEN LEFT(d.codigo_cie, 1) = 'J' THEN 'Sistema respiratorio'
-        WHEN LEFT(d.codigo_cie, 1) = 'K' THEN 'Sistema digestivo'
-        WHEN LEFT(d.codigo_cie, 1) = 'L' THEN 'Piel y tejido subcutáneo'
-        WHEN LEFT(d.codigo_cie, 1) = 'M' THEN 'Sistema musculoesquelético'
-        WHEN LEFT(d.codigo_cie, 1) = 'N' THEN 'Sistema genitourinario'
-        WHEN LEFT(d.codigo_cie, 1) = 'O' THEN 'Embarazo y parto'
-        WHEN LEFT(d.codigo_cie, 1) = 'P' THEN 'Afecciones perinatales'
-        WHEN LEFT(d.codigo_cie, 1) = 'Q' THEN 'Malformaciones congénitas'
-        WHEN LEFT(d.codigo_cie, 1) = 'R' THEN 'Síntomas y signos'
-        WHEN LEFT(d.codigo_cie, 1) = 'S' OR LEFT(d.codigo_cie, 1) = 'T' THEN 'Traumatismos'
-        WHEN LEFT(d.codigo_cie, 1) = 'V' OR LEFT(d.codigo_cie, 1) = 'W' OR LEFT(d.codigo_cie, 1) = 'X' OR LEFT(d.codigo_cie, 1) = 'Y' THEN 'Causas externas'
-        WHEN LEFT(d.codigo_cie, 1) = 'Z' THEN 'Factores de salud'
-        ELSE 'Otros'
-      END AS descripcion_categoria,
-      COUNT(*)::int AS cantidad
-    FROM diagnosticos d
-    WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      AND to_date(d.fecha, 'YYYY-MM-DD') >= $1
-      AND d.estado = 'ACTIVO'
-      AND d.codigo_cie IS NOT NULL
-      AND d.codigo_cie != ''
-    GROUP BY LEFT(d.codigo_cie, 1)
-  )
-  SELECT 
-    categoria,
-    descripcion_categoria,
-    cantidad,
-    ROUND(cantidad * 100.0 / SUM(cantidad) OVER (), 2) AS porcentaje
-  FROM categorias
-  ORDER BY cantidad DESC;
-`, [fechaDesdeFmt]);
-const demografiaPacientes = await queryRunner.query(`
-  WITH edades_calculadas AS (
-    SELECT 
-      p.id_paciente,
-      p.fecha_nacimiento,
-      p.genero,
-      CASE 
-        WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
-        ELSE NULL
-      END AS edad
-    FROM paciente p
-    WHERE p.estado = true
-  ),
-  rangos_edad AS (
-    SELECT 
-      CASE 
-        WHEN edad IS NULL THEN 'Sin datos'
-        WHEN edad < 18 THEN '0-17'
-        WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-        WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-        WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-        WHEN edad > 60 THEN '61+'
-        ELSE 'Sin datos'
-      END AS rango,
-      COUNT(*)::int AS cantidad,
-      ROUND(AVG(edad), 1) AS edad_promedio_rango
-    FROM edades_calculadas
-    WHERE edad IS NOT NULL
-    GROUP BY 
-      CASE 
-        WHEN edad IS NULL THEN 'Sin datos'
-        WHEN edad < 18 THEN '0-17'
-        WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-        WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-        WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-        WHEN edad > 60 THEN '61+'
-        ELSE 'Sin datos'
-      END
-  )
-  SELECT 
-    rango,
-    cantidad,
-    edad_promedio_rango,
-    ROUND(cantidad * 100.0 / SUM(cantidad) OVER (), 1) AS porcentaje,
-    CASE rango
-      WHEN '0-17' THEN 1
-      WHEN '18-30' THEN 2
-      WHEN '31-45' THEN 3
-      WHEN '46-60' THEN 4
-      WHEN '61+' THEN 5
-      ELSE 6
-    END AS orden
-  FROM rangos_edad
-  ORDER BY orden;
-`, []);
-
-// 🔥 QUERY CORREGIDA: Estadísticas generales de edad
-const estadisticasEdad = await queryRunner.query(`
-  WITH edades_calculadas AS (
-    SELECT 
-      CASE 
-        WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
-        ELSE NULL
-      END AS edad
-    FROM paciente p
-    WHERE p.estado = true
-      AND p.fecha_nacimiento IS NOT NULL
-  )
-  SELECT 
-    COUNT(*)::int AS total_pacientes_con_edad,
-    ROUND(AVG(edad), 1) AS edad_promedio,
-    MIN(edad)::int AS edad_minima,
-    MAX(edad)::int AS edad_maxima,
-    PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY edad)::int AS mediana_edad,
-    (
+    // Query: Estadísticas generales de diagnósticos
+    const estadisticasDiagnosticos = await queryRunner.query(`
       SELECT 
-        CASE 
-          WHEN edad < 18 THEN '0-17'
-          WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-          WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-          WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-          WHEN edad > 60 THEN '61+'
-        END as rango_moda
-      FROM edades_calculadas
-      WHERE edad IS NOT NULL
-      GROUP BY 
-        CASE 
-          WHEN edad < 18 THEN '0-17'
-          WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-          WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-          WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-          WHEN edad > 60 THEN '61+'
-        END
-      ORDER BY COUNT(*) DESC
-      LIMIT 1
-    ) AS rango_mas_comun
-  FROM edades_calculadas
-  WHERE edad IS NOT NULL;
-`, []);
+        COUNT(*)::int AS total_diagnosticos,
+        COUNT(DISTINCT d.codigo_cie)::int AS codigos_unicos,
+        (
+          SELECT d.codigo_cie 
+          FROM diagnosticos d 
+          WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+            AND d.estado = 'ACTIVO'
+            AND d.codigo_cie IS NOT NULL
+            AND d.codigo_cie != ''
+          GROUP BY d.codigo_cie 
+          ORDER BY COUNT(*) DESC 
+          LIMIT 1
+        ) AS diagnostico_principal_codigo,
+        (
+          SELECT d.sintomas_principales 
+          FROM diagnosticos d 
+          WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+            AND d.estado = 'ACTIVO'
+            AND d.codigo_cie IS NOT NULL
+            AND d.codigo_cie != ''
+          GROUP BY d.codigo_cie, d.sintomas_principales
+          ORDER BY COUNT(*) DESC 
+          LIMIT 1
+        ) AS diagnostico_principal_descripcion
+      FROM diagnosticos d
+      WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND d.estado = 'ACTIVO'
+        AND d.codigo_cie IS NOT NULL
+        AND d.codigo_cie != '';
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-// 🔥 QUERY CORREGIDA: Distribución por género y edad
-const distribucionGeneroEdad = await queryRunner.query(`
-  WITH edades_calculadas AS (
-    SELECT 
-      p.genero,
-      CASE 
-        WHEN p.fecha_nacimiento IS NOT NULL AND p.fecha_nacimiento ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        THEN EXTRACT(YEAR FROM AGE(CURRENT_DATE, to_date(p.fecha_nacimiento, 'YYYY-MM-DD')))
-        ELSE NULL
-      END AS edad
-    FROM paciente p
-    WHERE p.estado = true
-  )
-  SELECT 
-    COALESCE(genero, 'Sin especificar') as genero,
-    CASE 
-      WHEN edad IS NULL THEN 'Sin datos'
-      WHEN edad < 18 THEN '0-17'
-      WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-      WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-      WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-      WHEN edad > 60 THEN '61+'
-      ELSE 'Sin datos'
-    END AS rango_edad,
-    COUNT(*)::int AS cantidad,
-    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1) AS porcentaje
-  FROM edades_calculadas
-  GROUP BY genero, 
-    CASE 
-      WHEN edad IS NULL THEN 'Sin datos'
-      WHEN edad < 18 THEN '0-17'
-      WHEN edad >= 18 AND edad <= 30 THEN '18-30'
-      WHEN edad >= 31 AND edad <= 45 THEN '31-45'
-      WHEN edad >= 46 AND edad <= 60 THEN '46-60'
-      WHEN edad > 60 THEN '61+'
-      ELSE 'Sin datos'
-    END
-  ORDER BY genero, rango_edad;
-`, []);
+    // Query: Evolución temporal de diagnósticos
+    const evolucionDiagnosticos = await queryRunner.query(`
+      WITH meses_serie AS (
+        SELECT 
+          generate_series(
+            date_trunc('month', $1::date),
+            date_trunc('month', $2::date),
+            '1 month'::interval
+          )::date AS mes_fecha
+      ),
+      diagnosticos_por_mes AS (
+        SELECT 
+          date_trunc('month', to_date(d.fecha, 'YYYY-MM-DD'))::date AS mes_fecha,
+          COUNT(d.id_diagnostico)::int AS total_diagnosticos
+        FROM diagnosticos d
+        WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+          AND d.estado = 'ACTIVO'
+          AND d.codigo_cie IS NOT NULL
+          AND d.codigo_cie != ''
+        GROUP BY mes_fecha
+      )
+      SELECT 
+        TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
+        EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
+        EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
+        COALESCE(dm.total_diagnosticos, 0)::int AS total_diagnosticos
+      FROM meses_serie m
+      LEFT JOIN diagnosticos_por_mes dm ON m.mes_fecha = dm.mes_fecha
+      ORDER BY m.mes_fecha;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-// 🔥 QUERY SIMPLIFICADA: Evolución mensual básica (sin fecha de creación)
-// Como no tienes campo de fecha de creación, simularé datos básicos por ahora
-const evolucionEdadMensual = await queryRunner.query(`
-  WITH meses_base AS (
-    SELECT 
-      generate_series(
-        date_trunc('month', CURRENT_DATE - INTERVAL '5 months'),
-        date_trunc('month', CURRENT_DATE),
-        '1 month'::interval
-      )::date AS mes_fecha
-  )
-  SELECT 
-    TO_CHAR(m.mes_fecha, 'TMMonth') AS mes,
-    EXTRACT(MONTH FROM m.mes_fecha)::int AS mes_num,
-    EXTRACT(YEAR FROM m.mes_fecha)::int AS year,
-    0::int AS rango_0_17,
-    0::int AS rango_18_30,
-    0::int AS rango_31_45,
-    0::int AS rango_46_60,
-    0::int AS rango_61_mas
-  FROM meses_base m
-  ORDER BY m.mes_fecha;
-`, []);
+    // Query: Top 5 diagnósticos
+    const top5Diagnosticos = await queryRunner.query(`
+      SELECT 
+        d.codigo_cie AS codigo_cie,
+        d.sintomas_principales,
+        COUNT(*)::int AS cantidad,
+        ROUND(COUNT(*) * 100.0 / (
+          SELECT COUNT(*) 
+          FROM diagnosticos d2 
+          WHERE d2.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND to_date(d2.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+            AND d2.estado = 'ACTIVO'
+            AND d2.codigo_cie IS NOT NULL
+            AND d2.codigo_cie != ''
+        ), 2) AS porcentaje
+      FROM diagnosticos d
+      WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND d.estado = 'ACTIVO'
+        AND d.codigo_cie IS NOT NULL
+        AND d.codigo_cie != ''
+      GROUP BY d.codigo_cie, d.sintomas_principales
+      ORDER BY cantidad DESC
+      LIMIT 5;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
+    // Query: Diagnósticos por profesional
+    const diagnosticosPorProfesional = await queryRunner.query(`
+      SELECT 
+        p.id_profesionales,
+        CONCAT(p.nombre_profesional, ' ', p.apellido_profesional) AS nombre_completo,
+        p.servicio,
+        COUNT(d.id_diagnostico)::int AS total_diagnosticos,
+        COUNT(DISTINCT d.codigo_cie)::int AS codigos_diferentes,
+        STRING_AGG(DISTINCT d.codigo_cie, ', ' ORDER BY d.codigo_cie) AS principales_diagnosticos
+      FROM profesionales p
+      INNER JOIN diagnosticos d ON p.id_profesionales = d.id_profesional
+      WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND d.estado = 'ACTIVO'
+        AND d.codigo_cie IS NOT NULL
+        AND d.codigo_cie != ''
+        AND p.estado = true
+      GROUP BY p.id_profesionales, p.nombre_profesional, p.apellido_profesional, p.servicio
+      ORDER BY total_diagnosticos DESC;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      const statsGeneralesOS = estadisticasGeneralesOS[0] || {
-        obras_sociales_activas: 0,
-        total_pacientes: 0,
-        pacientes_con_obra_social: 0,
-        porcentaje_cobertura: 0
-      };
+    // Query: Categorías CIE-10
+    const categoriasCIE10 = await queryRunner.query(`
+      SELECT 
+        LEFT(d.codigo_cie, 1) AS categoria,
+        CASE LEFT(d.codigo_cie, 1)
+          WHEN 'A' THEN 'Enfermedades infecciosas y parasitarias'
+          WHEN 'B' THEN 'Enfermedades infecciosas y parasitarias'
+          WHEN 'C' THEN 'Neoplasias malignas'
+          WHEN 'D' THEN 'Neoplasias benignas'
+          WHEN 'E' THEN 'Enfermedades endocrinas'
+          WHEN 'F' THEN 'Trastornos mentales y del comportamiento'
+          WHEN 'G' THEN 'Enfermedades del sistema nervioso'
+          WHEN 'H' THEN 'Enfermedades del ojo y oído'
+          WHEN 'I' THEN 'Enfermedades del sistema circulatorio'
+          WHEN 'J' THEN 'Enfermedades del sistema respiratorio'
+          WHEN 'K' THEN 'Enfermedades del sistema digestivo'
+          WHEN 'L' THEN 'Enfermedades de la piel'
+          WHEN 'M' THEN 'Enfermedades del sistema musculoesquelético'
+          WHEN 'N' THEN 'Enfermedades del sistema genitourinario'
+          WHEN 'O' THEN 'Embarazo, parto y puerperio'
+          WHEN 'P' THEN 'Afecciones originadas en período perinatal'
+          WHEN 'Q' THEN 'Malformaciones congénitas'
+          WHEN 'R' THEN 'Síntomas y signos'
+          WHEN 'S' THEN 'Traumatismos y envenenamientos'
+          WHEN 'T' THEN 'Traumatismos y envenenamientos'
+          WHEN 'V' THEN 'Causas externas'
+          WHEN 'W' THEN 'Causas externas'
+          WHEN 'X' THEN 'Causas externas'
+          WHEN 'Y' THEN 'Causas externas'
+          WHEN 'Z' THEN 'Factores que influyen en el estado de salud'
+          ELSE 'Otros'
+        END AS descripcion_categoria,
+        COUNT(*)::int AS cantidad,
+        ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS porcentaje
+      FROM diagnosticos d
+      WHERE d.fecha ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND to_date(d.fecha, 'YYYY-MM-DD') BETWEEN $1::date AND $2::date
+        AND d.estado = 'ACTIVO'
+        AND d.codigo_cie IS NOT NULL
+        AND d.codigo_cie != ''
+      GROUP BY LEFT(d.codigo_cie, 1)
+      ORDER BY cantidad DESC;
+    `, [fechaDesdeFmt, fechaHastaFmt]);
 
-      return {
-        kpis: {
-          totalTurnos: totalMesActual,
-          pacientesActivos: {
-            cantidad: Number(pacientes[0]?.activos || 0),
-            incremento: incrementoPacientes,
-          },
-          horaPico: {
-            hora: horaPico.hora,
-            promedio: Number(horaPico.total),
-          },
-          especialidadTop: {
-            nombre: especialidadTop.especialidad,
-            porcentaje: Number(especialidadTop.porcentaje),
-          },
-          // NUEVO KPI: Profesional top
-          profesionalTop: {
-            nombre: profesionalTop.nombre_completo,
-            especialidad: profesionalTop.servicio,
-            turnos: Number(profesionalTop.turnos_mes)
-          },
-          servicioPrincipal: {
-            nombre: 'Sesión Regular',
-            cantidad: 156,
-          },
-
-        },
-        turnos: {
-          porMes: turnosPorMes,
-          porEstado: turnosPorEstado,
-          porHora: turnosPorHora,
-          promedioSemanal,
-          promedioMensual,
-          crecimiento,
-        },
-        pacientes: {
-          activos: Number(pacientes[0]?.activos || 0),
-          inactivos: Number(pacientes[0]?.inactivos || 0),
-          total: Number(pacientes[0]?.total || 0),
-          porMes: pacientesPorMes,
-          activosPorMes: pacientesActivosPorMes,
-          nuevosMes: incrementoPacientes,
-          
-      demografia: {
-      distribucionEdad: demografiaPacientes,
-      estadisticasEdad: estadisticasEdad[0] || {
-        total_pacientes_con_edad: 0,
-        edad_promedio: 0,
-        edad_minima: 0,
-        edad_maxima: 0,
-        mediana_edad: 0,
-        rango_mas_comun: 'N/A'
-      },
-      distribucionGeneroEdad: distribucionGeneroEdad,
-      evolucionMensual: evolucionEdadMensual
+    // Variables calculadas
+    const totalMesActual = Number(turnosTotalRango[0]?.total || 0);
+    const incrementoPacientes = pacientesPorMes.reduce((sum, item) => sum + Number(item.nuevos), 0);
     
-  
-    }
-          
-        },
-        // NUEVA SECCIÓN: Profesionales
-        profesionales: {
-          resumen: turnosPorProfesional,
-          evolucionTemporal: evolucionTurnosProfesional,
-          topDelMes: profesionalTop,
-          totalActivos: turnosPorProfesional.length
-        },
-        // 🔥 NUEVA SECCIÓN: Obras Sociales
-        obrasSociales: {
-          resumen: pacientesPorObraSocial,
-          turnosPorObraSocial: turnosPorObraSocial,
-          obraSocialTop: obraSocialTopData,
-          estadisticasGenerales: statsGeneralesOS
-        },
-        especialidades: turnosPorEspecialidad,
-        horarios: {
-          distribucion: turnosPorHora,
-          pico: horaPico.hora,
-          tranquilo:
-            turnosPorHora.length > 0
-              ? turnosPorHora.reduce((min: any, curr: any) =>
-                Number(curr.total) < Number(min.total) ? curr : min
-              ).hora
-              : '13:00',
-        },
-        capacidadVsUso: {
-          resumenProfesionales: capacidadVsUso,
-          estadisticasGenerales: estadisticasCapacidad[0] || {
-            capacidad_total_sistema: 0,
-            turnos_utilizados_sistema: 0,
-            turnos_disponibles_sistema: 0,
-            uso_promedio_sistema: 0
-          },
-          evolucionTemporal: [], // Por ahora vacío, puedes implementarlo después
-          extremosUtilizacion: {
-            mejor: profesionalMejor[0] || null,
-            peor: profesionalPeor[0] || null
-          }
-        },  diagnosticos: {
-    distribucion: diagnosticosCIE10,
-    estadisticasGenerales: estadisticasDiagnosticos[0] || {
-      total_diagnosticos: 0,
-      codigos_unicos: 0,
-      diagnostico_principal_codigo: 'N/A',
-      diagnostico_principal_descripcion: 'N/A'
-    },
-    evolucionTemporal: evolucionDiagnosticos,
-    top5: top5Diagnosticos,
-    porProfesional: diagnosticosPorProfesional,
-    categorias: categoriasCIE10
-  }
+    // Promedios basados en el rango de fechas
+    const semanasEnRango = Math.ceil(diasEnRango / 7);
+    const mesesEnRango = Math.ceil(diasEnRango / 30);
+    const promedioSemanal = Math.round(totalMesActual / semanasEnRango);
+    const promedioMensual = Math.round(totalMesActual / mesesEnRango);
+    const crecimiento = 0; // Se puede calcular comparando períodos
 
-  
-      };
-    } catch (error) {
-      console.error('Error obteniendo estadísticas:', error);
-      throw error;
-    } finally {
-      await queryRunner.release();
-    }
+    // Hora pico
+    const horaPico = turnosPorHora.length > 0 
+      ? turnosPorHora.reduce((max: any, curr: any) => 
+          Number(curr.total) > Number(max.total) ? curr : max
+        )
+      : { hora: '09:00', total: 0 };
+
+    // Especialidad top
+    const especialidadTop = turnosPorEspecialidad[0] || { 
+      especialidad: 'N/A', 
+      total: 0, 
+      porcentaje: 0 
+    };
+
+    // Profesional top
+    const profesionalTop = profesionalTopMes[0] || {
+      id_profesionales: 0,
+      nombre_completo: 'N/A',
+      servicio: 'N/A',
+      turnos_mes: 0
+    };
+
+    // Obra social top
+    const obraSocialTopData = turnosPorObraSocial[0] || {
+      nombre_obra_social: 'N/A',
+      cantidad_turnos: 0,
+      pacientes_unicos: 0,
+      tasa_completacion: 0
+    };
+
+    return {
+      // 🔥 NUEVO: Metadatos del filtro
+      filtro: filtroInfo,
+      
+      kpis: {
+        totalTurnos: totalMesActual,
+        pacientesActivos: {
+          cantidad: Number(pacientes[0]?.activos || 0),
+          incremento: incrementoPacientes,
+        },
+        horaPico: {
+          hora: horaPico.hora,
+          promedio: Number(horaPico.total),
+        },
+        especialidadTop: {
+          nombre: especialidadTop.especialidad,
+          porcentaje: Number(especialidadTop.porcentaje),
+        },
+        profesionalTop: {
+          nombre: profesionalTop.nombre_completo,
+          especialidad: profesionalTop.servicio,
+          turnos: Number(profesionalTop.turnos_mes)
+        },
+        servicioPrincipal: {
+          nombre: 'Sesión Regular',
+          cantidad: 156,
+        },
+      },
+      turnos: {
+        porMes: turnosPorMes,
+        porEstado: turnosPorEstado,
+        porHora: turnosPorHora,
+        promedioSemanal,
+        promedioMensual,
+        crecimiento,
+      },
+      pacientes: {
+        activos: Number(pacientes[0]?.activos || 0),
+        inactivos: Number(pacientes[0]?.inactivos || 0),
+        total: Number(pacientes[0]?.total || 0),
+        porMes: pacientesPorMes,
+        activosPorMes: pacientesActivosPorMes,
+        nuevosMes: incrementoPacientes,
+        
+        demografia: {
+          distribucionEdad: demografiaPacientes,
+          estadisticasEdad: estadisticasEdad[0] || {
+            total_pacientes_con_edad: 0,
+            edad_promedio: 0,
+            edad_minima: 0,
+            edad_maxima: 0,
+            mediana_edad: 0,
+            rango_mas_comun: 'N/A'
+          },
+          distribucionGeneroEdad: distribucionGeneroEdad,
+          evolucionMensual: evolucionEdadMensual
+        }
+      },
+      profesionales: {
+        resumen: turnosPorProfesional,
+        evolucionTemporal: evolucionTurnosProfesional,
+        topDelMes: profesionalTop,
+        totalActivos: turnosPorProfesional.length
+      },
+      obrasSociales: {
+        resumen: pacientesPorObraSocial,
+        turnosPorObraSocial: turnosPorObraSocial,
+        obraSocialTop: obraSocialTopData,
+      },
+      especialidades: turnosPorEspecialidad,
+      horarios: {
+        distribucion: turnosPorHora,
+        pico: horaPico.hora,
+        tranquilo: turnosPorHora.length > 0
+          ? turnosPorHora.reduce((min: any, curr: any) =>
+              Number(curr.total) < Number(min.total) ? curr : min
+            ).hora
+          : '13:00',
+      },
+      
+      capacidadVsUso: {
+        resumenProfesionales: capacidadVsUso,
+        estadisticasGenerales: estadisticasCapacidad[0] || {
+          capacidad_total_sistema: 0,
+          turnos_utilizados_sistema: 0,
+          turnos_disponibles_sistema: 0,
+          uso_promedio_sistema: 0
+        },
+        evolucionTemporal: [],
+        extremosUtilizacion: {
+          mejor: profesionalMejor[0] || null,
+          peor: profesionalPeor[0] || null
+        }
+      },
+
+      diagnosticos: {
+        distribucion: diagnosticosCIE10,
+        estadisticasGenerales: estadisticasDiagnosticos[0] || {
+          total_diagnosticos: 0,
+          codigos_unicos: 0,
+          diagnostico_principal_codigo: 'N/A',
+          diagnostico_principal_descripcion: 'N/A'
+        },
+        evolucionTemporal: evolucionDiagnosticos,
+        top5: top5Diagnosticos,
+        porProfesional: diagnosticosPorProfesional,
+        categorias: categoriasCIE10
+      }
+    };
+  } catch (error) {
+    console.error('Error obteniendo estadísticas:', error);
+    throw error;
+  } finally {
+    await queryRunner.release();
   }
+}
   async reprogramar(id: number, dto: ReprogramarTurnoDto) {
     if (!dto.nuevoInicio) {
       throw new BadRequestException('Nuevo inicio es requerido (ISO-8601)');

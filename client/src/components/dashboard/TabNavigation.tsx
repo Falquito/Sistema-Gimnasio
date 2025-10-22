@@ -4,7 +4,7 @@ type Tab =
   | "pacientes"
   | "horarios"
   | "especialidades"
-  | "servicios"
+ 
   | "profesionales"
   | "obra"
   |"capascidadUso"
@@ -20,7 +20,7 @@ const tabs: ReadonlyArray<{ id: Tab; label: string }> = [
   { id: "pacientes",      label: "Pacientes" },
   { id: "horarios",       label: "Horarios" },
   { id: "especialidades", label: "Especialidades" },
-  { id: "servicios",      label: "Servicios" },
+
   { id: "profesionales",  label: "Profesionales" },
   { id: "obra",           label: "Obras Sociales" }, 
   { id: "capascidadUso",   label: "Capacidad" },
