@@ -69,11 +69,11 @@ export class GerentesService {
   }
 
   async findAll() {
-    return await this.gerenteRepository.find()
+    return this.gerenteRepository.find({ relations: ["usuario"] })
   }
 
   async findOne(id: number) {
-    return this.gerenteRepository.findOneBy({idGerente:id})
+    return this.gerenteRepository.findOne({ where: {idGerente:id}, relations: ["usuario"] })
   }
 
   update(id: number, updateGerenteDto: UpdateGerenteDto) {
@@ -82,8 +82,8 @@ export class GerentesService {
 
   remove(id: number) {
     return `This action removes a #${id} gerente`;
-  }
-
+  } 
+  
   private async hashPassword(plainPassword: string): Promise<string> {
     const saltRounds = 10; // costo, más alto = más seguro pero más lento
     const salt = await bcrypt.genSalt(saltRounds);

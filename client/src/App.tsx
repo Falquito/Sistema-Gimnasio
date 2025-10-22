@@ -16,6 +16,8 @@ import ProfessionalDashboard from "./pages/ProfessionalDashboard"
 import EstadisticasPage from "./pages/EstadisticasPage"
 import ProfessionalDashboardPage from "./pages/ProfessionalDashboardPage"
 import HistorialClinico from "./pages/HistorialClinico"
+import GerentesPage from "@/pages/Gerentes";
+
 
 function App() {
   const token = localStorage.getItem("token");
@@ -80,7 +82,7 @@ function App() {
               }
             />
             <Route path="historialClinico" element={<ProtectedRoute allowedRoles={["gerente", "medico"]}><HistorialClinico/></ProtectedRoute>} />
-
+            <Route path="/gerentes" element={<ProtectedRoute><GerentesPage /></ProtectedRoute>}/>
           </Route>
         </Routes>
       </BrowserRouter>

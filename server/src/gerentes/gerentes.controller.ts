@@ -24,7 +24,7 @@ export class GerentesController {
   @ApiResponse({status:200,description:"Todos los gerentes",type:Gerente,isArray:true})
   @Auth(validRoles.gerente)
   @Get('')
-  findAll() {
+  async findAll() {
     return this.gerentesService.findAll();
   }
   @Auth(validRoles.gerente)

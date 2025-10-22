@@ -17,7 +17,7 @@ import { href, useNavigate } from "react-router-dom";
 import { getUserRole } from "../lib/auth";
 import { label } from "framer-motion/client";
 import { BriefcaseMedical, ChartNoAxesCombined, ClipboardClock } from "lucide-react";
-
+import { UsersRound } from "lucide-react";
 
 
 export function SidebarDemo() {
@@ -40,6 +40,12 @@ export function SidebarDemo() {
       ),
       roles: ["gerente", "recepcionista","medico"],
 
+    },
+    {
+      label: "Gerentes",
+      href: "/gerentes",
+      icon: (<UsersRound className="h-5 w-5 shrink-0" />),
+      roles: ["gerente"], // o ["gerente","recepcionista"] si querés que ambos lo vean
     },
     {
       label: "Dashboard",
